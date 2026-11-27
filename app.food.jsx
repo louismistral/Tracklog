@@ -1279,7 +1279,7 @@ function useFoodStore(userId){
     (async () => {
       const [f, l, g, m] = await Promise.all([
         supabase.from('foods').select('*'),
-        supabase.from('food_logs').select('*').order('ts', { ascending:false }),
+        selectAll(() => supabase.from('food_logs').select('*').order('ts', { ascending:false }).order('id')),
         supabase.from('nutrition_goals').select('*'),
         supabase.from('meals').select('*'),
       ]);

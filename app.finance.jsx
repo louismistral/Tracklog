@@ -103,7 +103,7 @@ function FinanceVueCards({ rangeDays, endTs, all, perRow }){
   useEffect(() => {
     const read = async (q) => { const { data:d, error } = await q; return error ? [] : (d || []); };
     Promise.all([
-      read(supabase.from('finance_lines').select('business,day,section,ligne,commande,ht,tva').limit(20000)),
+      read(selectAll(() => supabase.from('finance_lines').select('business,day,section,ligne,commande,ht,tva').order('business').order('key'))),
       read(supabase.from('finance_extra').select('*')),
     ]).then(([l, x]) => setLines(finAllLines(l, x)));
   }, []);
@@ -141,8 +141,8 @@ function useFinanceData(){
   const load = useCallback(async () => {
     const read = async (q) => { const { data:d, error } = await q; return error ? [] : (d || []); };
     const [lines, orders, extra] = await Promise.all([
-      read(supabase.from('finance_lines').select('business,day,section,ligne,commande,ht,tva,ts').limit(20000)),
-      read(supabase.from('finance_orders').select('*').limit(5000)),
+      read(selectAll(() => supabase.from('finance_lines').select('business,day,section,ligne,commande,ht,tva,ts').order('business').order('key'))),
+      read(selectAll(() => supabase.from('finance_orders').select('*').order('business').order('commande'))),
       read(supabase.from('finance_extra').select('*').order('day', { ascending:false })),
     ]);
     setData({ lines, orders, extra });

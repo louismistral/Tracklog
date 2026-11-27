@@ -202,6 +202,20 @@ const SUPABASE_URL = 'https://drrmqrhsfgermgblndzz.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRycm1xcmhzZmdlcm1nYmxuZHp6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQxMTI1NzMsImV4cCI6MjA5OTY4ODU3M30.NOV3tKFH2vGI043cGZhB2yu9IlqFUVoXXP4JaXA-9vE';
 const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+/* Lire une table en entier. PostgREST rend au plus 1000 lignes par requête
+   (max_rows de Supabase), quel que soit `.limit()` : au-delà, le reste
+   disparaît sans erreur. `build` refait la requête à chaque page ; son tri
+   doit finir sur une colonne unique, sinon deux pages peuvent se chevaucher. */
+const selectAll = async (build) => {
+  const data = [];
+  for (let from = 0; ; from += 1000){
+    const r = await build().range(from, from + 999);
+    if (r.error) return r;
+    data.push(...r.data);
+    if (r.data.length < 1000) return { data, error: null };
+  }
+};
+
 /* Parler à une fonction Edge au nom du compte. Le jeton de session part dans
    l'en-tête : la fonction sait qui demande sans que la page ait à le dire, et
    ce qu'elle garde pour nous (les jetons d'un service extérieur) ne redescend

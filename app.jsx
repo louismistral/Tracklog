@@ -178,7 +178,7 @@ function App({ session }){
     (async () => {
       const [{ data: tr, error: e1 }, { data: en, error: e2 }] = await Promise.all([
         supabase.from('trackers').select('*').order('order_index', { ascending: true }),
-        supabase.from('entries').select('*').order('ts', { ascending: false }),
+        selectAll(() => supabase.from('entries').select('*').order('ts', { ascending: false }).order('id')),
       ]);
       if (!e1 && tr) setTrackers(tr.map(trackerFromRow));
       if (!e2 && en) setEntries(en.map(entryFromRow));
