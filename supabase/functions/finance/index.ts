@@ -89,6 +89,29 @@ const db = async (path: string, init: RequestInit = {}) => {
   return text ? JSON.parse(text) : null;
 };
 
+// PostgREST rend au plus 1000 lignes par réponse : lire par pages (`path` porte son tri).
+const dbAll = async (path: string) => {
+  const out: any[] = [];
+  for (let off = 0; ; off += 1000){
+    const page = await db(`${path}&limit=1000&offset=${off}`);
+    out.push(...page);
+    if (page.length < 1000) return out;
+  }
+};
+
+// Au plus `n` appels à la fois : on n'attend plus chaque réponse, sans dépasser les limites d'Etsy et de Gelato.
+const pool = async <T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> => {
+  const out: R[] = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length){ const k = i++; out[k] = await fn(items[k]); }
+  }));
+  return out;
+};
+
+// Au-delà de 60 jours, ni Etsy ni Gelato ne réécrivent plus rien : on le reprend en base au lieu de le redemander.
+const FROZEN_MS = 60 * 86400_000;
+
 const whoami = async (req: Request): Promise<string | null> => {
   const auth = req.headers.get('Authorization') || '';
   if (!auth.startsWith('Bearer ')) return null;
@@ -173,13 +196,19 @@ const ORDER_TYPES = /^(PAYMENT_|REFUND_|transaction|regulatory|offsite_ads)/;
 
 type Line = { key: string; day: string; section: string; ligne: string; commande: string | null; ht: number; tva: number; ts?: number; _t?: string; _ref?: string };
 
-const ledgerLines = async (app: App, token: string, shopId: string, since: number) => {
+/* Le grand livre ne fait que s'allonger : un remboursement y AJOUTE une ligne,
+   il ne réécrit pas l'ancienne. Les mouvements bruts sont gardés en base
+   (`finance_ledger`) et seuls les 60 derniers jours sont redemandés à Etsy ;
+   les lignes sont recalculées sur le tout, comme avant. Sans cache : tout depuis `since`. */
+const ledgerLines = async (app: App, token: string, shopId: string, since: number, cached: any[]) => {
   const now = Math.floor(Date.now() / 1000);
-  const seen = new Map<number, any>();
-  for (let t = since; t < now; t += 2_600_000){   // l'API refuse plus de 31 jours par fenêtre
-    for (const e of await etsyAll(app, token,`/shops/${shopId}/payment-account/ledger-entries?min_created=${t}&max_created=${Math.min(t + 2_600_000, now)}`))
-      seen.set(e.entry_id, e);
-  }
+  const seen = new Map<number, any>(cached.map(e => [Number(e.entry_id), e]));
+  const from = cached.length ? Math.max(since, now - FROZEN_MS / 1000) : since;
+  const windows: number[] = [];
+  for (let t = from; t < now; t += 2_600_000) windows.push(t);   // l'API refuse plus de 31 jours par fenêtre
+  const fresh = (await pool(windows, 4, t => etsyAll(app, token,
+    `/shops/${shopId}/payment-account/ledger-entries?min_created=${t}&max_created=${Math.min(t + 2_600_000, now)}`))).flat();
+  for (const e of fresh) seen.set(Number(e.entry_id), e);
   const entries = [...seen.values()].sort((a, b) => a.sequence_number - b.sequence_number);
 
   const lines: Line[] = [];
@@ -210,7 +239,7 @@ const ledgerLines = async (app: App, token: string, shopId: string, since: numbe
   const adj = new Map<string, string>();
   for (const e of entries) for (const a of (e.payment_adjustments || [])) adj.set(String(a.payment_adjustment_id), String(a.payment_id));
   for (const l of lines) if (l._t === 'REFUND_PROCESSING_FEE' && adj.has(l._ref!)) l._ref = adj.get(l._ref!);
-  return { lines, taxes, unknown: [...unknown] };
+  return { lines, taxes, unknown: [...unknown], fresh };
 };
 
 /* ---- Gelato : le coût d'impression + livraison de chaque commande ---- */
@@ -246,16 +275,19 @@ const syncBusiness = async (userId: string, business: string) => {
   const shop = await etsyGet(app, token, `/shops/${shopId}`);
   const since = Number(shop.create_date || shop.created_timestamp || 0) - 86400;
 
-  const { lines, taxes, unknown } = await ledgerLines(app, token, shopId, since);
-  const receipts = await etsyAll(app, token, `/shops/${shopId}/receipts`);
+  const cached = (await dbAll(`finance_ledger?user_id=eq.${userId}&business=eq.${business}&select=data&order=entry_id`)).map((r: any) => r.data);
+  const [{ lines, taxes, unknown, fresh }, receipts] = await Promise.all([
+    ledgerLines(app, token, shopId, since, cached),
+    etsyAll(app, token, `/shops/${shopId}/receipts`),
+  ]);
 
   // Références Etsy → numéro de commande : paiement (ventes, frais de paiement), transaction (frais de transaction).
   const pays = [...new Set(lines.filter(l => /^(PAYMENT_|REFUND_)/.test(l._t!)).map(l => l._ref!))];
   const payToReceipt = new Map<string, string>();
-  for (let i = 0; i < pays.length; i += 100){
-    const r = await etsyGet(app, token, `/shops/${shopId}/payments?payment_ids=${pays.slice(i, i + 100).join(',')}`);
+  const batches: string[][] = [];
+  for (let i = 0; i < pays.length; i += 100) batches.push(pays.slice(i, i + 100));
+  for (const r of await pool(batches, 4, b => etsyGet(app, token, `/shops/${shopId}/payments?payment_ids=${b.join(',')}`)))
     for (const p of r.results || []) payToReceipt.set(String(p.payment_id), String(p.receipt_id));
-  }
   const txToReceipt = new Map<string, string>();
   for (const rc of receipts) for (const t of rc.transactions || []) txToReceipt.set(String(t.transaction_id), String(rc.receipt_id));
   const receiptIds = new Set(receipts.map((r: any) => String(r.receipt_id)));
@@ -296,16 +328,26 @@ const syncBusiness = async (userId: string, business: string) => {
       orders.push(...(r.orders || []));
       if ((r.orders || []).length < 100) break;
     }
-    // shortcut: un appel de détail par commande à chaque synchro ; à mettre en cache au-delà de quelques centaines de commandes.
-    for (const o of orders){
-      if (o.fulfillmentStatus === 'canceled') continue;
-      const d = await gelato(`/orders/${o.id}`);
-      const ht = (d.items || []).reduce((s: number, i: any) => s + Number(i.price || 0), 0) + Number(d.shipment?.price || 0);
-      const total = Number(o.totalInclVat || 0);
+    /* Le détail (prix HT) coûte un appel par commande : une commande expédiée,
+       ou de plus de 60 jours, a un coût figé — on reprend celui déjà en base. */
+    const known = new Map((await dbAll(`finance_lines?user_id=eq.${userId}&business=eq.${business}&key=like.g*&select=key,ht,tva&order=key`))
+      .map((r: any) => [r.key, r]));
+    const done = new Set(['shipped', 'in_transit', 'delivered']);
+    const live = orders.filter(o => o.fulfillmentStatus !== 'canceled');
+    prodLines.push(...await pool(live, 5, async (o: any): Promise<Line> => {
+      const key = `g${o.id}`, at = Date.parse(o.createdAt), old = known.get(key);
+      let ht: number, tva: number;
+      if (old && (done.has(o.fulfillmentStatus) || Date.now() - at > FROZEN_MS)){
+        ht = Number(old.ht); tva = Number(old.tva);
+      } else {
+        const d = await gelato(`/orders/${o.id}`);
+        const h = (d.items || []).reduce((s: number, i: any) => s + Number(i.price || 0), 0) + Number(d.shipment?.price || 0);
+        ht = -r2(h); tva = -r2(Number(o.totalInclVat || 0) - h);
+      }
       const ref = MANUAL[o.orderReferenceId] || o.orderReferenceId;
-      prodLines.push({ key: `g${o.id}`, day: dayOf(Date.parse(o.createdAt) / 1000), section: 'Gelato', ligne: 'Production + livraison',
-                       commande: /^\d+$/.test(ref) ? ref : null, ht: -r2(ht), tva: -r2(total - ht), ts: Date.parse(o.createdAt) });
-    }
+      return { key, day: dayOf(at / 1000), section: 'Gelato', ligne: 'Production + livraison',
+               commande: /^\d+$/.test(ref) ? ref : null, ht, tva, ts: at };
+    }));
   }
   let overrides = new Map<string, any>();
   if (conf.unitCosts){
@@ -350,6 +392,10 @@ const syncBusiness = async (userId: string, business: string) => {
   for (let i = 0; i < rows.length; i += 500) await db('finance_lines', { method: 'POST', body: JSON.stringify(rows.slice(i, i + 500)) });
   await db(`finance_orders?user_id=eq.${userId}&business=eq.${business}`, { method: 'DELETE' });
   if (orders.length) await db('finance_orders', { method: 'POST', body: JSON.stringify(orders.map((o: any) => ({ user_id: userId, business, ...o }))) });
+  // Les mouvements relus rejoignent le cache, une fois le reste écrit.
+  for (let i = 0; i < fresh.length; i += 500)
+    await db('finance_ledger', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify(fresh.slice(i, i + 500).map((e: any) => ({ user_id: userId, business, entry_id: e.entry_id, data: e }))) });
   const note = unknown.length ? `Types Etsy ignorés : ${unknown.join(', ')}` : (conf.gelato && !GELATO_API_KEY ? 'Gelato non lu (secret GELATO_API_KEY absent).' : null);
   await db('finance_sync', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
     body: JSON.stringify({ user_id: userId, business, synced_at: Date.now(), error: note }) });
@@ -422,12 +468,12 @@ Deno.serve(async (req) => {
     }
     if (route === '/sync'){
       const ids = business ? [business] : Object.keys(BUSINESSES);
-      const results = [];
-      for (const id of ids){
-        if (!business && !(await connOf(userId, id))) continue;
-        try { results.push(await syncBusiness(userId, id)); }
-        catch (e){ results.push({ business: id, error: String((e as Error).message || e) }); }
-      }
+      // Les business en même temps : chacun a sa boutique, rien de partagé.
+      const results = (await Promise.all(ids.map(async (id) => {
+        if (!business && !(await connOf(userId, id))) return null;
+        try { return await syncBusiness(userId, id); }
+        catch (e){ return { business: id, error: String((e as Error).message || e) }; }
+      }))).filter(Boolean);
       return json({ results });
     }
     return json({ error: 'Route inconnue.' }, 404);

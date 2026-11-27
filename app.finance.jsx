@@ -149,7 +149,7 @@ function useFinanceData(){
   }, []);
 
   const refreshStatus = useCallback(async () => {
-    try { setStatus((await callFunction('finance', 'status', { method:'GET' })).businesses); }
+    try { const b = (await callFunction('finance', 'status', { method:'GET' })).businesses; setStatus(b); return b; }
     catch (e){ setMsg(String(e.message || e)); }
   }, []);
 
@@ -165,7 +165,15 @@ function useFinanceData(){
     setBusy(false);
   }, [load, refreshStatus]);
 
-  useEffect(() => { load(); refreshStatus(); sync(); }, []);
+  // À l'ouverture, ce qui est en base s'affiche aussitôt ; Etsy et Gelato ne sont relus
+  // que si une boutique n'a pas été lue depuis 10 min (le bouton, lui, relit toujours).
+  useEffect(() => {
+    load();
+    refreshStatus().then(b => {
+      const stale = !b || Object.values(b).some(s => s.connected && (!s.syncedAt || Date.now() - s.syncedAt > 10 * 60000));
+      if (stale) sync();
+    });
+  }, []);
   return { ...data, status, busy, msg, setMsg, load, sync, refreshStatus };
 }
 
