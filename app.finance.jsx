@@ -7,8 +7,9 @@
    chez Etsy et Gelato par la fonction Edge `finance`, qui
    remplace à chaque synchro les tables `finance_lines` (une
    ligne d'argent, en HT et TVA) et `finance_orders` (le net de
-   chaque commande). La page n'écrit que ce qu'aucun service ne
-   connaît : les frais externes (`finance_extra`). Arro, arrêté,
+   chaque commande). Ce qu'aucun service ne connaît (matériel,
+   domaine, abonnement) vit dans `finance_extra`, rempli par
+   Claude depuis les relevés : la page ne fait que lire. Arro, arrêté,
    n'a pas de boutique reliée : ses lignes ont été importées une
    fois (tableau des commandes Notion + relevés mensuels Etsy).
 
@@ -25,7 +26,20 @@ const FIN_BUSINESSES = [
   { id:'filedrawer', label:'File Drawer' },
 ];
 const finBizLabel = (id) => (FIN_BUSINESSES.find(b => b.id === id) || FIN_BUSINESSES[0]).label;
-const FIN_SECTIONS = ['Etsy', 'Site', 'Gelato', 'Production', 'Frais externes', 'Frais uniques'];
+// Chaque ligne d'argent est rangée par nature, pas par service : c'est ce que le mouvement représente qui compte.
+const FIN_FAMILIES = [
+  { id:'commande',       label:'Par commande' },
+  { id:'abonnement',     label:'Abonnements' },
+  { id:'pub',            label:'Pub' },
+  { id:'investissement', label:'Investissements' },
+];
+const FIN_PUB_LINES = ['Pub Etsy Ads', 'Pub hors Etsy', 'Mise en ligne', 'Renouvellement après vente',
+  'Crédit trafic vendeur', 'Pub et frais hors commandes'];
+// Une ligne lue chez Etsy/Gelato n'a pas de famille en base : elle se déduit de son nom.
+// Une ligne inconnue (nouveau frais Etsy) va dans « par commande » si elle dépend d'une vente, sinon dans « pub ».
+const finFamille = (l) => l.section === 'Frais uniques' ? 'investissement'
+  : FIN_PUB_LINES.includes(l.ligne) ? 'pub'
+  : l.commande ? 'commande' : 'pub';
 const FIN_LINE_ORDER = ['Ventes', 'Taxe acheteur reversée', 'Frais de transaction', 'Frais de paiement',
   'Frais réglementaires', 'Mise en ligne', 'Renouvellement après vente', 'Pub Etsy Ads', 'Pub hors Etsy',
   'Crédit trafic vendeur', 'Frais Etsy', 'Frais Webflow', 'Pub et frais hors commandes',
@@ -85,10 +99,10 @@ function finEntries(lines, spec, startKey, endKey){
     .map(d => ({ id: `${spec.key}@${d}`, trackerId: 'fin:' + spec.key, value: +byDay[d].toFixed(2), ts: dayKeyToTs(d) + 43200000 }));
 }
 
-// Les frais externes sont des lignes comme les autres, saisies en positif.
+// Les frais externes sont des lignes comme les autres, saisies en positif, avec leur famille en base.
 const finAllLines = (lines, extra) => [
-  ...lines.map(l => ({ ...l, ht:Number(l.ht), tva:Number(l.tva) })),
-  ...extra.map(x => ({ business:x.business, day:x.day, section:x.is_unique ? 'Frais uniques' : 'Frais externes',
+  ...lines.map(l => ({ ...l, ht:Number(l.ht), tva:Number(l.tva), famille:finFamille(l) })),
+  ...extra.map(x => ({ business:x.business, day:x.day, section:'Frais externes', famille:x.famille || 'abonnement',
                        ligne:x.libelle, commande:null, ht:-Math.abs(Number(x.ht)), tva:-Math.abs(Number(x.tva)) })),
 ];
 
@@ -218,14 +232,14 @@ function FinanceView(){
   const startKey = dayKey(startTs), endKey = dayKey(endTs);
   const inPeriod = (r) => { const t = finTs(r); return t >= startTs && t <= endTs; };
   const rangeDays = Math.max(1, Math.round((dayKeyToTs(endKey) - dayKeyToTs(startKey)) / 86400000) + 1);
-  const periodLines = allLines.filter(l => inPeriod(l) && (uniques || l.section !== 'Frais uniques'));
+  const periodLines = allLines.filter(l => inPeriod(l) && (uniques || l.famille !== 'investissement'));
   const lines = periodLines.filter(inBiz);
   const orders = fin.orders.filter(o => inBiz(o) && inPeriod(o)).sort((a, b) => String(b.day).localeCompare(String(a.day)));
 
   const sum = (ls) => ls.reduce((s, l) => s + l.ht + l.tva, 0);
   const ventes = lines.filter(l => l.ligne === 'Ventes').reduce((s, l) => s + l.ht, 0);
-  const hors = lines.filter(l => !l.commande);
-  const kpi = { ventes, net: sum(lines.filter(l => l.commande)), hors: sum(hors), result: sum(lines) };
+  const net = sum(lines.filter(l => l.famille === 'commande'));
+  const kpi = { ventes, net, hors: sum(lines) - net, result: sum(lines) };
 
   // Fenêtre flottante : le résultat de la période choisie ici, tous business confondus.
   const openPip = async () => {
@@ -249,6 +263,7 @@ function FinanceView(){
 
   return (
     <div className="fin">
+      <FinShopsCard fin={fin} />
       <div className="log-subnav fin-bar">
         <Segmented size="compact">
           <button className={business==='all'?'on':''} onClick={()=>{ setBusiness('all'); setMonth(''); }}>Tout</button>
@@ -308,44 +323,33 @@ function FinanceView(){
         <FinKpi label="Résultat" value={kpi.result} strong />
       </div>
 
-      <div className="card fd-card">
-        <div className="fin-head">
-          <p className="section-label">Gains et coûts</p>
-          <div className="ctl-with-info">
-            <span className="fin-ctl-label">Frais uniques</span>
-            <BoolPill value={uniques} onChange={setUniques} onLabel="Avec" offLabel="Sans" />
-            <InfoBubble title="Gains et coûts">
-              HT, TVA et <span className="k">Total</span> de chaque ligne d’argent. Sans statut TVA, la TVA payée
-              sur les frais est un coût : le résultat se lit dans la colonne Total. La taxe de l’acheteur entre
-              avec la vente et repart aussitôt.<br/>
-              <span className="k">Frais uniques</span> : ouverture de boutique, matériel… à inclure ou non.
-            </InfoBubble>
-          </div>
-        </div>
-        <FinTable lines={lines} />
-        <div className="fin-recap">
-          <span>Net des commandes</span><b className={finSign(kpi.net)}>{finMoney(kpi.net)}</b>
-          <span>Hors commandes</span><b className={finSign(kpi.hors)}>{finMoney(kpi.hors)}</b>
-          <span className="fin-strong">Résultat</span><b className={`fin-strong ${finSign(kpi.result)}`}>{finMoney(kpi.result)}</b>
+      <div className="fin-head fin-families-head">
+        <p className="section-label">Gains et coûts</p>
+        <div className="ctl-with-info">
+          <span className="fin-ctl-label">Investissements</span>
+          <BoolPill value={uniques} onChange={setUniques} onLabel="Avec" offLabel="Sans" />
+          <InfoBubble title="Gains et coûts">
+            Chaque mouvement d’argent est rangé par nature : <span className="k">Par commande</span> (ventes,
+            frais de vente, production, envoi), <span className="k">Abonnements</span> (ce qui se paie même sans
+            vente), <span className="k">Pub</span> (pub, mises en ligne), <span className="k">Investissements</span> (ouverture
+            de boutique, matériel), à inclure ou non.<br/>
+            Sans statut TVA, la TVA payée sur les frais est un coût : le résultat se lit dans la colonne Total.
+            La taxe de l’acheteur entre avec la vente et repart aussitôt.
+          </InfoBubble>
         </div>
       </div>
+      {FIN_FAMILIES.map(f => {
+        const ls = lines.filter(l => l.famille === f.id);
+        return <FinFold key={f.id} title={f.label} total={sum(ls)}><FinTable lines={ls} /></FinFold>;
+      })}
 
       <div className="card fd-card">
         <p className="section-label">Par commande · {orders.length}</p>
-        <p className="tc-empty-note fin-note">Net = prix HT moins frais Etsy (TVA comprise) et production + envoi. La taxe de l’acheteur, comprise dans le TTC, repart aussitôt. Pub, mises en ligne et frais externes sont hors commandes.</p>
+        <p className="tc-empty-note fin-note">Net = prix HT moins frais Etsy (TVA comprise) et production + envoi. La taxe de l’acheteur, comprise dans le TTC, repart aussitôt. Pub, abonnements et investissements sont hors commandes.</p>
         {orders.length === 0
           ? <span className="tc-empty-note">Aucune commande sur cette période.</span>
           : <FinOrdersTable orders={orders} showBiz={business==='all'} />}
       </div>
-
-      <div className="card fd-card">
-        <p className="section-label">Hors commandes</p>
-        <p className="tc-empty-note fin-note">Ce qui se paie même sans vente.</p>
-        <FinTable lines={hors} />
-      </div>
-
-      <FinExtraCard extra={fin.extra.filter(inBiz)} business={business} onChange={fin.load} />
-      <FinShopsCard fin={fin} />
 
       {editKey && (
         <TrackerModal scope="display" tracker={trackerFor(FIN_CHARTS.find(x => x.key === editKey))}
@@ -399,26 +403,36 @@ function FinKpi({ label, value, plain = false, strong = false }){
   );
 }
 
-/* @atelier organisme — Le tableau HT / TVA / Total : un total par section, ses lignes en dessous. */
+/* @atelier molecule — Une carte qui se replie sur son titre, son total au bout de la ligne. */
+function FinFold({ title, total = null, note = null, children }){
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`card fd-card fin-fold ${open ? 'open' : ''}`}>
+      <button type="button" className="fin-fold-head" aria-expanded={open} onClick={()=>setOpen(o=>!o)}>
+        <span className="fin-fold-caret" aria-hidden="true"><ChevronDown /></span>
+        <span className="section-label">{title}</span>
+        {total != null && <span className={`fin-fold-total ${finSign(total)}`}>{finMoney(total)}</span>}
+      </button>
+      {/* Visible même replié : un message de lecture ou d'erreur ne doit pas se cacher. */}
+      {note && <span className="tc-empty-note">{note}</span>}
+      {open && <div className="fin-fold-body">{children}</div>}
+    </div>
+  );
+}
+
+/* @atelier organisme — Le tableau HT / TVA / Total d'une famille : une ligne par libellé. */
 function FinTable({ lines }){
-  const rows = [];
-  for (const s of FIN_SECTIONS){
-    const ls = lines.filter(l => l.section === s);
-    if (!ls.length) continue;
-    const by = {};
-    for (const l of ls){ const b = by[l.ligne] || (by[l.ligne] = { ht:0, tva:0 }); b.ht += l.ht; b.tva += l.tva; }
-    const tot = Object.values(by).reduce((t, b) => ({ ht:t.ht + b.ht, tva:t.tva + b.tva }), { ht:0, tva:0 });
-    rows.push({ key:s, label:s, ...tot, sec:true });
-    Object.entries(by)
-      .sort(([a, x], [b, y]) => ((FIN_LINE_ORDER.indexOf(a) + 1 || 99) - (FIN_LINE_ORDER.indexOf(b) + 1 || 99)) || (x.ht + x.tva) - (y.ht + y.tva))
-      .forEach(([k, v]) => rows.push({ key:s + k, label:k, ht:v.ht, tva:v.tva }));
-  }
+  const by = {};
+  for (const l of lines){ const b = by[l.ligne] || (by[l.ligne] = { ht:0, tva:0 }); b.ht += l.ht; b.tva += l.tva; }
+  const rows = Object.entries(by)
+    .sort(([a, x], [b, y]) => ((FIN_LINE_ORDER.indexOf(a) + 1 || 99) - (FIN_LINE_ORDER.indexOf(b) + 1 || 99)) || (x.ht + x.tva) - (y.ht + y.tva))
+    .map(([k, v]) => ({ key:k, label:k, ht:v.ht, tva:v.tva }));
   if (!rows.length) return <span className="tc-empty-note">Rien sur cette période.</span>;
   return (
     <div className="fin-table">
       <div className="fin-row fin-th"><span>€</span><span>HT</span><span>TVA</span><span>Total</span></div>
       {rows.map(r => (
-        <div key={r.key} className={`fin-row ${r.sec ? 'fin-sec' : ''}`}>
+        <div key={r.key} className="fin-row">
           <span className="fin-label">{r.label}</span>
           <span>{finAmount(r.ht)}</span>
           <span>{finAmount(r.tva)}</span>
@@ -470,76 +484,6 @@ function FinOrdersTable({ orders, showBiz }){
   );
 }
 
-/* @atelier organisme — Les frais qu’aucun service ne connaît : la liste et le formulaire d’ajout. */
-function FinExtraCard({ extra, business, onChange }){
-  const [form, setForm] = useState(null);
-  const blank = () => ({ business: business === 'all' ? 'redline' : business, day: dayKey(Date.now()), libelle:'', ht:'', tva:'', is_unique:false });
-  const save = async () => {
-    if (!form.libelle.trim() || form.ht === '') return;
-    const { error } = await supabase.from('finance_extra').insert({ business:form.business, day:form.day, libelle:form.libelle.trim(),
-      ht:Math.abs(Number(form.ht)), tva:Math.abs(Number(form.tva || 0)), is_unique:form.is_unique, created_at:Date.now() });
-    if (error) return alert(error.message);
-    setForm(null); onChange();
-  };
-  const remove = async (id) => {
-    if (!confirm('Supprimer ce frais ?')) return;
-    const { error } = await supabase.from('finance_extra').delete().eq('id', id);
-    if (error) alert(error.message); else onChange();
-  };
-  return (
-    <div className="card fd-card">
-      <div className="fin-head">
-        <p className="section-label">Frais externes</p>
-        {!form && <button type="button" className="period-arch go" onClick={()=>setForm(blank())}>＋ Ajouter</button>}
-      </div>
-      {form && (
-        <div className="fin-form">
-          <div className="field spread">
-            <label>Business</label>
-            <Segmented size="compact">
-              {FIN_BUSINESSES.map(b => (
-                <button key={b.id} className={form.business===b.id?'on':''} onClick={()=>setForm(f => ({ ...f, business:b.id }))}>{b.label}</button>
-              ))}
-            </Segmented>
-          </div>
-          <div className="field spread">
-            <label>Libellé</label>
-            <input className="fin-input" value={form.libelle} placeholder="Imprimante, nom de domaine…"
-              onChange={e=>{ const v = e.target.value; setForm(f => ({ ...f, libelle:v })); }} />
-          </div>
-          <div className="field spread">
-            <label>Date</label>
-            <input className="fin-input" type="date" value={form.day} onChange={e=>{ const v = e.target.value; setForm(f => ({ ...f, day:v })); }} />
-          </div>
-          <NumField label="Montant HT" unit="€" value={form.ht} onChange={v=>setForm(f => ({ ...f, ht:v }))} />
-          <NumField label="TVA" unit="€" value={form.tva} onChange={v=>setForm(f => ({ ...f, tva:v }))} placeholder="0" />
-          <div className="field spread">
-            <label>Type</label>
-            <BoolPill value={form.is_unique} onChange={v=>setForm(f => ({ ...f, is_unique:v }))} onLabel="Unique" offLabel="Courant" />
-          </div>
-          <div className="period-row">
-            <button type="button" className="period-arch go" onClick={save}>Enregistrer</button>
-            <button type="button" className="period-arch" onClick={()=>setForm(null)}>Annuler</button>
-          </div>
-        </div>
-      )}
-      {!extra.length && !form && <span className="tc-empty-note">Aucun pour l’instant : matériel, abonnements, domaine…</span>}
-      <div className="fin-orders">
-        {extra.map(x => (
-          <div key={x.id} className="fin-extra">
-            <span className="fin-order-main">
-              <span className="fin-order-name">{x.libelle}</span>
-              <span className="fin-order-sub">{String(x.day)} · {finBizLabel(x.business)} · {x.is_unique ? 'unique' : 'courant'}</span>
-            </span>
-            <span className="fin-neg">{finMoney(-(Number(x.ht) + Number(x.tva)))}</span>
-            <button type="button" className="icon-btn sm" aria-label="Supprimer" onClick={()=>remove(x.id)}>×</button>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 /* @atelier organisme — Les boutiques reliées : connecter un compte Etsy, relire, dernière lecture. */
 function FinShopsCard({ fin }){
   const connect = async (id) => {
@@ -556,9 +500,8 @@ function FinShopsCard({ fin }){
     catch (e){ fin.setMsg(String(e.message || e)); }
   };
   return (
-    <div className="card fd-card">
+    <FinFold title="Boutiques" note={fin.msg}>
       <div className="fin-head">
-        <p className="section-label">Boutiques</p>
         <button type="button" className="period-arch go" disabled={fin.busy} onClick={()=>fin.sync()}>{fin.busy ? 'Lecture…' : 'Actualiser'}</button>
       </div>
       {FIN_BUSINESSES.map(b => {
@@ -585,7 +528,6 @@ function FinShopsCard({ fin }){
           </div>
         );
       })}
-      {fin.msg && <span className="tc-empty-note">{fin.msg}</span>}
-    </div>
+    </FinFold>
   );
 }
