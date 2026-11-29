@@ -21,20 +21,42 @@
 // Dans l'ordre où les business ont été lancés. `note` : un business sans boutique à relire
 // (arrêté, ou sans boutique Etsy) — ses chiffres viennent des relevés, la carte Boutiques dit d'où.
 const FIN_BUSINESSES = [
-  { id:'dropshipping', label:'Dropshipping', note:'Arrêté — frais estimés (Shopify, pub, domaines), provisoires.' },
-  { id:'arro',    label:'Arro', note:'Arrêté — chiffres importés (Notion + relevés Etsy et bancaires), plus de lecture.' },
+  { id:'dropshipping', label:'Dropshipping', note:'Arrêté · frais estimés, provisoires' },
+  { id:'arro',    label:'Arro', note:'Arrêté · chiffres importés' },
   { id:'redline', label:'Redline' },
-  { id:'atelier44', label:'Atelier 44', note:'Pas de boutique reliée — frais tirés des relevés bancaires.' },
+  { id:'atelier44', label:'Atelier 44', note:'Sans boutique · relevés bancaires' },
   { id:'filedrawer', label:'File Drawer' },
 ];
 const finBizLabel = (id) => (FIN_BUSINESSES.find(b => b.id === id) || FIN_BUSINESSES[0]).label;
 // Chaque ligne d'argent est rangée par nature, pas par service : c'est ce que le mouvement représente qui compte.
+const FIN_ICON = (d) => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"
+       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d={d} /></svg>
+);
 const FIN_FAMILIES = [
-  { id:'commande',       label:'Par commande' },
-  { id:'abonnement',     label:'Abonnements' },
-  { id:'pub',            label:'Pub' },
-  { id:'investissement', label:'Investissements' },
+  { id:'commande',       label:'Par commande',    icon:FIN_ICON('M3 5.5h10l-.8 8H3.8zM5.5 5.5V4a2.5 2.5 0 0 1 5 0v1.5') },
+  { id:'abonnement',     label:'Abonnements',     icon:FIN_ICON('M13 8a5 5 0 0 1-8.6 3.5M3 8a5 5 0 0 1 8.6-3.5M11.8 2v2.6H9.2M4.2 14v-2.6h2.6') },
+  { id:'pub',            label:'Pub',             icon:FIN_ICON('M2.5 6.5v3h2.5l5 3v-9l-5 3zM12 6a2.5 2.5 0 0 1 0 4M5.5 9.5l1 4') },
+  { id:'investissement', label:'Investissements', icon:FIN_ICON('M8 14V7.5M8 9C8 6 6 4.5 3 4.5c0 3 2 4.5 5 4.5zM8 7.5c0-2.5 1.7-4 4.5-4 0 2.5-1.7 4-4.5 4z') },
 ];
+const FIN_POWER = FIN_ICON('M8 2v5.5M4.6 4.2a5 5 0 1 0 6.8 0');
+
+/* Ce qui compte dans les chiffres, gardé au compte (`prefs.financeOff`) : une boutique
+   éteinte disparaît partout, comme si elle n'avait jamais existé ; une famille éteinte
+   sort du résultat. */
+function useFinanceOff(){
+  const accountPrefs = useContext(AccountPrefsContext) || LOCAL_ONLY_PREFS;
+  const off = accountPrefs.prefs.financeOff || {};
+  const shops = off.shops || [], families = off.families || [];
+  const flip = (key, list, id) => accountPrefs.savePrefs({ financeOff: { ...off,
+    [key]: list.includes(id) ? list.filter(x => x !== id) : [...list, id] } });
+  return {
+    shops, families,
+    keep: (l) => !shops.includes(l.business) && (!l.famille || !families.includes(l.famille)),
+    toggleShop: (id) => flip('shops', shops, id),
+    toggleFamily: (id) => flip('families', families, id),
+  };
+}
 const FIN_PUB_LINES = ['Pub Etsy Ads', 'Pub hors Etsy', 'Mise en ligne', 'Renouvellement après vente',
   'Crédit trafic vendeur', 'Pub et frais hors commandes'];
 // Une ligne lue chez Etsy/Gelato n'a pas de famille en base : elle se déduit de son nom.
@@ -109,20 +131,23 @@ const finAllLines = (lines, extra) => [
 ];
 
 /* Les deux graphes de Finance dans l'onglet Vues, parmi les cartes des
-   trackers, sur la période de Vues : tous les business, frais uniques compris.
+   trackers, sur la période de Vues : les boutiques et familles allumées dans Finance.
    Lecture seule — la synchro avec Etsy reste l'affaire de l'onglet Finance. */
 /* @atelier organisme — Le CA et le bénéfice parmi les cartes de l’onglet Vues. */
 function FinanceVueCards({ rangeDays, endTs, all, perRow }){
-  const [lines, setLines] = useState([]);
   const [editKey, setEditKey] = useState(null);
   const { trackerFor, saveChart } = useFinanceCharts();
+  const { keep } = useFinanceOff();
+  const [raw, setRaw] = useState([]);
   useEffect(() => {
     const read = async (q) => { const { data:d, error } = await q; return error ? [] : (d || []); };
     Promise.all([
       read(selectAll(() => supabase.from('finance_lines').select('business,day,section,ligne,commande,ht,tva').order('business').order('key'))),
       read(supabase.from('finance_extra').select('*')),
-    ]).then(([l, x]) => setLines(finAllLines(l, x)));
+    ]).then(([l, x]) => setRaw(finAllLines(l, x)));
   }, []);
+  // Les mêmes boutiques et familles que celles allumées dans l'onglet Finance.
+  const lines = raw.filter(keep);
   if (!lines.length) return null;
   const endKey = dayKey(endTs);
   // « Tout » remonte à la première ligne d'argent, comme une carte de tracker à sa première entrée.
@@ -204,17 +229,21 @@ function FinanceView(){
   const [customEnd, setCustomEnd] = useState('');    // vide = maintenant
   const [pipWin, setPipWin] = useState(null);
   const [now, setNow] = useState(() => Date.now());
-  const [uniques, setUniques] = useState(true);
   const [editKey, setEditKey] = useState(null);
   const { trackerFor, saveChart } = useFinanceCharts();
+  const off = useFinanceOff();
 
-  const inBiz = (r) => business === 'all' || r.business === business;
-  const allLines = useMemo(() => finAllLines(fin.lines, fin.extra), [fin.lines, fin.extra]);
+  // Une boutique éteinte n'a plus d'onglet : si c'était celle affichée, on revient à Tout.
+  const bizOn = FIN_BUSINESSES.filter(b => !off.shops.includes(b.id));
+  const shown = bizOn.some(b => b.id === business) ? business : 'all';
+  const inBiz = (r) => shown === 'all' || r.business === shown;
+  const allLines = useMemo(() => finAllLines(fin.lines, fin.extra).filter(l => !off.shops.includes(l.business)),
+    [fin.lines, fin.extra, off.shops]);
 
-  const months = useMemo(() => [...new Set(allLines.filter(inBiz).map(l => String(l.day).slice(0, 7)))].sort(), [allLines, business]);
+  const months = useMemo(() => [...new Set(allLines.filter(inBiz).map(l => String(l.day).slice(0, 7)))].sort(), [allLines, shown]);
   const today = dayKey(now);
   const firstDay = useMemo(() => allLines.filter(inBiz).reduce((m, l) => { const d = String(l.day).slice(0, 10); return d < m ? d : m; }, today),
-    [allLines, business, today]);
+    [allLines, shown, today]);
   const curMonth = month || months[months.length - 1] || today.slice(0, 7);
   // Une période = deux instants ; une borne « maintenant » avance avec `now`.
   const [startTs, endTs] = useMemo(() => {
@@ -234,9 +263,9 @@ function FinanceView(){
   const startKey = dayKey(startTs), endKey = dayKey(endTs);
   const inPeriod = (r) => { const t = finTs(r); return t >= startTs && t <= endTs; };
   const rangeDays = Math.max(1, Math.round((dayKeyToTs(endKey) - dayKeyToTs(startKey)) / 86400000) + 1);
-  const periodLines = allLines.filter(l => inPeriod(l) && (uniques || l.famille !== 'investissement'));
+  const periodLines = allLines.filter(l => inPeriod(l) && off.keep(l));
   const lines = periodLines.filter(inBiz);
-  const orders = fin.orders.filter(o => inBiz(o) && inPeriod(o)).sort((a, b) => String(b.day).localeCompare(String(a.day)));
+  const orders = fin.orders.filter(o => inBiz(o) && inPeriod(o) && off.keep(o)).sort((a, b) => String(b.day).localeCompare(String(a.day)));
 
   const sum = (ls) => ls.reduce((s, l) => s + l.ht + l.tva, 0);
   const ventes = lines.filter(l => l.ligne === 'Ventes').reduce((s, l) => s + l.ht, 0);
@@ -265,12 +294,12 @@ function FinanceView(){
 
   return (
     <div className="fin">
-      <FinShopsCard fin={fin} />
+      <FinShopsCard fin={fin} off={off} />
       <div className="log-subnav fin-bar">
         <Segmented size="compact">
-          <button className={business==='all'?'on':''} onClick={()=>{ setBusiness('all'); setMonth(''); }}>Tout</button>
-          {FIN_BUSINESSES.map(b => (
-            <button key={b.id} className={business===b.id?'on':''} onClick={()=>{ setBusiness(b.id); setMonth(''); }}>{b.label}</button>
+          <button className={shown==='all'?'on':''} onClick={()=>{ setBusiness('all'); setMonth(''); }}>Tout</button>
+          {bizOn.map(b => (
+            <button key={b.id} className={shown===b.id?'on':''} onClick={()=>{ setBusiness(b.id); setMonth(''); }}>{b.label}</button>
           ))}
         </Segmented>
       </div>
@@ -328,19 +357,25 @@ function FinanceView(){
       <div className="fin-head fin-families-head">
         <p className="section-label">Gains et coûts</p>
         <div className="ctl-with-info">
-          <span className="fin-ctl-label">Investissements</span>
-          <BoolPill value={uniques} onChange={setUniques} onLabel="Avec" offLabel="Sans" />
+          {FIN_FAMILIES.map(f => {
+            const on = !off.families.includes(f.id);
+            return (
+              <button key={f.id} type="button" className={`icon-btn fin-tog ${on ? 'on' : ''}`} aria-pressed={on}
+                aria-label={f.label} title={`${f.label} : ${on ? 'compté' : 'hors résultat'}`}
+                onClick={()=>off.toggleFamily(f.id)}>{f.icon}</button>
+            );
+          })}
           <InfoBubble title="Gains et coûts">
             Chaque mouvement d’argent est rangé par nature : <span className="k">Par commande</span> (ventes,
             frais de vente, production, envoi), <span className="k">Abonnements</span> (ce qui se paie même sans
             vente), <span className="k">Pub</span> (pub, mises en ligne), <span className="k">Investissements</span> (ouverture
-            de boutique, matériel), à inclure ou non.<br/>
+            de boutique, matériel). Chaque rond allume ou éteint sa famille dans le résultat.<br/>
             Sans statut TVA, la TVA payée sur les frais est un coût : le résultat se lit dans la colonne Total.
             La taxe de l’acheteur entre avec la vente et repart aussitôt.
           </InfoBubble>
         </div>
       </div>
-      {FIN_FAMILIES.map(f => {
+      {FIN_FAMILIES.filter(f => !off.families.includes(f.id)).map(f => {
         const ls = lines.filter(l => l.famille === f.id);
         return <FinFold key={f.id} title={f.label} total={sum(ls)}><FinTable lines={ls} /></FinFold>;
       })}
@@ -350,7 +385,7 @@ function FinanceView(){
         <p className="tc-empty-note fin-note">Net = prix HT moins frais Etsy (TVA comprise) et production + envoi. La taxe de l’acheteur, comprise dans le TTC, repart aussitôt. Pub, abonnements et investissements sont hors commandes.</p>
         {orders.length === 0
           ? <span className="tc-empty-note">Aucune commande sur cette période.</span>
-          : <FinOrdersTable orders={orders} showBiz={business==='all'} />}
+          : <FinOrdersTable orders={orders} showBiz={shown==='all'} />}
       </div>
 
       {editKey && (
@@ -486,8 +521,8 @@ function FinOrdersTable({ orders, showBiz }){
   );
 }
 
-/* @atelier organisme — Les boutiques reliées : connecter un compte Etsy, relire, dernière lecture. */
-function FinShopsCard({ fin }){
+/* @atelier organisme — Les boutiques : les compter ou non, connecter un compte Etsy, relire, dernière lecture. */
+function FinShopsCard({ fin, off }){
   const connect = async (id) => {
     try {
       const { url } = await callFunction('finance', 'start', { body:{ business:id } });
@@ -506,27 +541,27 @@ function FinShopsCard({ fin }){
       <div className="fin-head">
         <button type="button" className="period-arch go" disabled={fin.busy} onClick={()=>fin.sync()}>{fin.busy ? 'Lecture…' : 'Actualiser'}</button>
       </div>
+      {/* Une ligne par boutique, même sur un téléphone : le rond l'allume, l'état se coupe plutôt que de passer à la ligne. */}
       {FIN_BUSINESSES.map(b => {
-        const s = fin.status?.[b.id];
-        if (b.note) return (
-          <div key={b.id} className="field spread">
-            <label>{b.label}</label>
-            <span className="tc-empty-note">{b.note}</span>
-          </div>
-        );
+        const s = b.note ? null : fin.status?.[b.id];
+        const on = !off.shops.includes(b.id);
+        const state = b.note || (!s ? '…' : s.connected
+          ? `${s.shop || 'Connectée'}${s.syncedAt ? ' · lu ' + shortDate(s.syncedAt) : ''}` : 'Non connectée');
         return (
-          <div key={b.id} className="field spread">
-            <label>{s?.label || b.label}</label>
-            <span className="fin-shop">
-              <span className="tc-empty-note">
-                {!s ? '…' : s.connected ? `${s.shop || 'Connectée'}${s.syncedAt ? ' · lu ' + shortDate(s.syncedAt) : ''}` : 'Non connectée'}
-              </span>
-              {s?.connected
-                ? <button type="button" className="period-arch" onClick={()=>disconnect(b.id)}>Déconnecter</button>
-                : <><button type="button" className="period-arch go" onClick={()=>connect(b.id)}>Connecter</button>
-                    <button type="button" className="period-arch" onClick={fin.refreshStatus}>Vérifier</button></>}
-            </span>
-            {s?.note && <span className="tc-empty-note">{s.note}</span>}
+          <div key={b.id} className={`fin-shop-row ${on ? '' : 'off'}`}>
+            <button type="button" className={`icon-btn fin-tog ${on ? 'on' : ''}`} aria-pressed={on}
+              aria-label={`Compter ${b.label}`} title={on ? 'Comptée — toucher pour l’éteindre' : 'Éteinte — toucher pour la compter'}
+              onClick={()=>off.toggleShop(b.id)}>{FIN_POWER}</button>
+            <span className="fin-shop-name">{s?.label || b.label}</span>
+            <span className="fin-shop-state" title={s?.note || state}>{state}</span>
+            {s && !s.connected && <>
+              <button type="button" className="period-arch go" onClick={()=>connect(b.id)}>Connecter</button>
+              <button type="button" className="period-arch" onClick={fin.refreshStatus}>Vérifier</button>
+            </>}
+            {s?.connected && (
+              <button type="button" className="icon-btn fin-shop-x" aria-label="Déconnecter" title="Déconnecter"
+                onClick={()=>disconnect(b.id)}>{FIN_ICON('M5 5l6 6M11 5l-6 6')}</button>
+            )}
           </div>
         );
       })}
