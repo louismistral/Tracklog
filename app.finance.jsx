@@ -18,14 +18,14 @@
    l'acheteur entre avec la vente et repart aussitôt (net 0).
    ============================================================ */
 
-// `archived` : business arrêté, ses chiffres ont été importés une fois (commandes du
-// tableau Notion, frais hors commandes des relevés Etsy) et ne se relisent plus.
+// Dans l'ordre où les business ont été lancés. `note` : un business sans boutique à relire
+// (arrêté, ou sans boutique Etsy) — ses chiffres viennent des relevés, la carte Boutiques dit d'où.
 const FIN_BUSINESSES = [
+  { id:'dropshipping', label:'Dropshipping', note:'Arrêté — frais estimés (Shopify, pub, domaines), provisoires.' },
+  { id:'arro',    label:'Arro', note:'Arrêté — chiffres importés (Notion + relevés Etsy et bancaires), plus de lecture.' },
   { id:'redline', label:'Redline' },
-  { id:'arro',    label:'Arro', archived:true },
+  { id:'atelier44', label:'Atelier 44', note:'Pas de boutique reliée — frais tirés des relevés bancaires.' },
   { id:'filedrawer', label:'File Drawer' },
-  // `noShop` : pas de boutique à relire, seulement des frais externes tirés des relevés.
-  { id:'atelier44', label:'Atelier 44', noShop:true },
 ];
 const finBizLabel = (id) => (FIN_BUSINESSES.find(b => b.id === id) || FIN_BUSINESSES[0]).label;
 // Chaque ligne d'argent est rangée par nature, pas par service : c'est ce que le mouvement représente qui compte.
@@ -508,11 +508,10 @@ function FinShopsCard({ fin }){
       </div>
       {FIN_BUSINESSES.map(b => {
         const s = fin.status?.[b.id];
-        if (b.archived || b.noShop) return (
+        if (b.note) return (
           <div key={b.id} className="field spread">
             <label>{b.label}</label>
-            <span className="tc-empty-note">{b.archived ? 'Arrêté — chiffres importés (Notion + relevés Etsy), plus de lecture.'
-              : 'Pas de boutique reliée — frais tirés des relevés bancaires.'}</span>
+            <span className="tc-empty-note">{b.note}</span>
           </div>
         );
         return (
