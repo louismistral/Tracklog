@@ -24,6 +24,8 @@ const FIN_BUSINESSES = [
   { id:'redline', label:'Redline' },
   { id:'arro',    label:'Arro', archived:true },
   { id:'filedrawer', label:'File Drawer' },
+  // `noShop` : pas de boutique à relire, seulement des frais externes tirés des relevés.
+  { id:'atelier44', label:'Atelier 44', noShop:true },
 ];
 const finBizLabel = (id) => (FIN_BUSINESSES.find(b => b.id === id) || FIN_BUSINESSES[0]).label;
 // Chaque ligne d'argent est rangée par nature, pas par service : c'est ce que le mouvement représente qui compte.
@@ -506,10 +508,11 @@ function FinShopsCard({ fin }){
       </div>
       {FIN_BUSINESSES.map(b => {
         const s = fin.status?.[b.id];
-        if (b.archived) return (
+        if (b.archived || b.noShop) return (
           <div key={b.id} className="field spread">
             <label>{b.label}</label>
-            <span className="tc-empty-note">Arrêté — chiffres importés (Notion + relevés Etsy), plus de lecture.</span>
+            <span className="tc-empty-note">{b.archived ? 'Arrêté — chiffres importés (Notion + relevés Etsy), plus de lecture.'
+              : 'Pas de boutique reliée — frais tirés des relevés bancaires.'}</span>
           </div>
         );
         return (
