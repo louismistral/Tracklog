@@ -334,20 +334,24 @@ const syncBusiness = async (userId: string, business: string) => {
       .map((r: any) => [r.key, r]));
     const done = new Set(['shipped', 'in_transit', 'delivered']);
     const live = orders.filter(o => o.fulfillmentStatus !== 'canceled');
-    prodLines.push(...await pool(live, 5, async (o: any): Promise<Line> => {
+    prodLines.push(...(await pool(live, 5, async (o: any): Promise<Line[]> => {
       const key = `g${o.id}`, at = Date.parse(o.createdAt), old = known.get(key);
+      // Colis groupé passé à la main pour plusieurs ventes : référence « 4263692749+4263666209 ».
+      const refs = (MANUAL[o.orderReferenceId] || o.orderReferenceId).split('+');
       let ht: number, tva: number;
-      if (old && (done.has(o.fulfillmentStatus) || Date.now() - at > FROZEN_MS)){
+      if (old && refs.length === 1 && (done.has(o.fulfillmentStatus) || Date.now() - at > FROZEN_MS)){
         ht = Number(old.ht); tva = Number(old.tva);
       } else {
         const d = await gelato(`/orders/${o.id}`);
         const h = (d.items || []).reduce((s: number, i: any) => s + Number(i.price || 0), 0) + Number(d.shipment?.price || 0);
         ht = -r2(h); tva = -r2(Number(o.totalInclVat || 0) - h);
       }
-      const ref = MANUAL[o.orderReferenceId] || o.orderReferenceId;
-      return { key, day: dayOf(at / 1000), section: 'Gelato', ligne: 'Production + livraison',
-               commande: /^\d+$/.test(ref) ? ref : null, ht, tva, ts: at };
-    }));
+      const n = refs.every(r => /^\d+$/.test(r)) ? refs.length : 1;
+      // Parts égales au centime, le reste sur la première : la somme des parts = la commande Gelato.
+      const part = (v: number, i: number) => { const c = Math.round(v * 100), b = Math.trunc(c / n); return (b + (i ? 0 : c - b * n)) / 100; };
+      return Array.from({ length: n }, (_, i): Line => ({ key: i ? `${key}-${i}` : key, day: dayOf(at / 1000), section: 'Gelato',
+        ligne: 'Production + livraison', commande: n > 1 ? refs[i] : /^\d+$/.test(refs[0]) && refs.length === 1 ? refs[0] : null, ht: part(ht, i), tva: part(tva, i), ts: at }));
+    })).flat());
   }
   let overrides = new Map<string, any>();
   if (conf.unitCosts){
