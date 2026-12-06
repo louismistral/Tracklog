@@ -227,6 +227,7 @@ function FinanceView(){
   const [month, setMonth] = useState('');             // vide = le dernier mois
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');    // vide = maintenant
+  const [withHours, setWithHours] = useState(true);   // éteint : jours entiers, du premier à 0 h au dernier à minuit
   const [pipWin, setPipWin] = useState(null);
   const [now, setNow] = useState(() => Date.now());
   const [editKey, setEditKey] = useState(null);
@@ -257,9 +258,13 @@ function FinanceView(){
       const [y, m] = curMonth.split('-').map(Number);
       return [dayKeyToTs(curMonth + '-01'), Math.min(dayEnd(`${curMonth}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`), now)];
     }
-    if (rangeMode === 'custom') return [customStart ? new Date(customStart).getTime() : back(30), customEnd ? new Date(customEnd).getTime() : now];
+    if (rangeMode === 'custom'){
+      const s = customStart ? (withHours ? new Date(customStart).getTime() : dayKeyToTs(customStart.slice(0, 10))) : back(30);
+      const e = customEnd ? (withHours ? new Date(customEnd).getTime() : dayEnd(customEnd.slice(0, 10))) : now;
+      return [s, e];
+    }
     return [back(parseInt(rangeMode, 10)), now];
-  }, [rangeMode, curMonth, customStart, customEnd, firstDay, today, now]);
+  }, [rangeMode, curMonth, customStart, customEnd, withHours, firstDay, today, now]);
   const startKey = dayKey(startTs), endKey = dayKey(endTs);
   const inPeriod = (r) => { const t = finTs(r); return t >= startTs && t <= endTs; };
   const rangeDays = Math.max(1, Math.round((dayKeyToTs(endKey) - dayKeyToTs(startKey)) / 86400000) + 1);
@@ -320,16 +325,27 @@ function FinanceView(){
         )}
         {rangeMode === 'custom' && (
           <>
-            <input type="datetime-local" className="range-custom-date" aria-label="Du"
-              value={customStart} onChange={e=>setCustomStart(e.target.value)} />
+            {/* Les valeurs restent au format date + heure : rallumer les heures retrouve 0 h et 23 h 59. */}
+            {withHours ? (
+              <input type="datetime-local" className="range-custom-date" aria-label="Du"
+                value={customStart} onChange={e=>setCustomStart(e.target.value)} />
+            ) : (
+              <input type="date" className="range-custom-date" aria-label="Du"
+                value={customStart.slice(0, 10)} onChange={e=>setCustomStart(e.target.value && e.target.value + 'T00:00')} />
+            )}
             <span className="range-custom-sep">→</span>
-            {customEnd && (
+            {customEnd && (withHours ? (
               <input type="datetime-local" className="range-custom-date" aria-label="Au"
                 value={customEnd} min={customStart} onChange={e=>setCustomEnd(e.target.value)} />
-            )}
+            ) : (
+              <input type="date" className="range-custom-date" aria-label="Au"
+                value={customEnd.slice(0, 10)} min={customStart.slice(0, 10)} onChange={e=>setCustomEnd(e.target.value && e.target.value + 'T23:59')} />
+            ))}
             {/* Allumé, la fin suit l'heure : une vente qui arrive compte aussitôt. Éteint, une date fixe. */}
             <button className={!customEnd?'on':''} title="Fin = maintenant"
               onClick={()=>setCustomEnd(customEnd ? '' : new Date(now - new Date(now).getTimezoneOffset() * 60000).toISOString().slice(0, 16))}>Maintenant</button>
+            <button className={withHours?'on':''} title="Éteint : jours entiers"
+              onClick={()=>setWithHours(!withHours)}>Heures</button>
           </>
         )}
         {PIP_SUPPORTED && (
@@ -393,7 +409,7 @@ function FinanceView(){
           onClose={()=>setEditKey(null)}
           onSave={(patch)=>{ saveChart(editKey, patch); setEditKey(null); }} />
       )}
-      {pipWin && ReactDOM.createPortal(<FinPip lines={periodLines} label={finPeriodLabel(rangeMode, curMonth, startTs, customEnd ? endTs : null, today)} />, pipWin.document.body)}
+      {pipWin && ReactDOM.createPortal(<FinPip lines={periodLines} label={finPeriodLabel(rangeMode, curMonth, startTs, customEnd ? endTs : null, today, withHours)} />, pipWin.document.body)}
     </div>
   );
 }
@@ -415,8 +431,8 @@ function FinPip({ lines, label }){
 }
 
 // La période en mots, sous le chiffre de la fenêtre flottante. `endTs` null = la fin suit l'heure.
-function finPeriodLabel(mode, month, startTs, endTs, today){
-  const when = (t) => new Intl.DateTimeFormat('en-GB', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' }).format(t);
+function finPeriodLabel(mode, month, startTs, endTs, today, withHours = true){
+  const when = (t) => new Intl.DateTimeFormat('en-GB', withHours ? { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' } : { day:'numeric', month:'short' }).format(t);
   if (mode === '24h') return 'over the last 24 hours';
   if (mode === 'today') return 'today';
   if (mode === 'ytd') return 'since January 1st';
