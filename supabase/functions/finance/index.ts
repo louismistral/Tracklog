@@ -374,9 +374,7 @@ const syncBusiness = async (userId: string, business: string) => {
       prodLines.push({ key: `s${k}`, day, section: 'Production', ligne: 'Timbre', commande: k, ht: -r2(postage), tva: 0, ts });
     }
     return { commande: k, day, ts, produit: String(t.title || '').split('|')[0].trim() + ((rc.transactions || []).length > 1 ? ` +${rc.transactions.length - 1}` : ''),
-             variante, statut: canceled ? 'Annulée' : '', edited: overrides.has(k),
-             // Les articles vendus, quantités comprises : ce qu'Etsy compte comme des ventes.
-             articles: canceled ? 0 : (rc.transactions || []).reduce((s: number, tr: any) => s + (tr.quantity || 1), 0) };
+             variante, statut: canceled ? 'Annulée' : '', edited: overrides.has(k) };
   });
   lines.push(...prodLines);
   for (const o of orders){
@@ -388,6 +386,8 @@ const syncBusiness = async (userId: string, business: string) => {
       frais_etsy: sum(l => l.section === 'Etsy' && l.ligne !== 'Ventes' && l.ligne !== 'Taxe acheteur reversée', l => l.ht + l.tva),
       couts: sum(l => l.section === 'Gelato' || l.section === 'Production', l => l.ht + l.tva),
       net: sum(() => true, l => l.ht + l.tva),
+      // Les ventes au sens d'Etsy : un frais de transaction par article facturé, moins ceux remboursés.
+      articles: mine.filter(l => l._t === 'transaction').length - mine.filter(l => l._t === 'transaction_refund').length,
     });
   }
 

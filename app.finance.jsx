@@ -87,13 +87,14 @@ const finMonthLong = (m) => new Intl.DateTimeFormat('fr-FR', { month:'long', yea
    bénéfice = le Résultat de la page (Total de toutes les lignes) : leurs
    cumuls sur la période valent les chiffres clés juste en dessous.
    Ventes = articles vendus, lus dans les commandes (`orders`) : une commande
-   de deux posters compte deux ventes, comme le compteur d'Etsy. */
+   de deux posters compte deux ventes, comme le compteur d'Etsy (un frais de
+   transaction par article, moins ceux remboursés). */
 const FIN_CHARTS = [
   { key:'ca',       label:'Chiffre d’affaires', color:'oklch(0.62 0.11 250)', of:(l) => l.ligne === 'Ventes' ? l.ht : 0 },
   { key:'benefice', label:'Bénéfice',           color:'oklch(0.62 0.14 150)', of:(l) => l.ht + l.tva },
-  // Une commande importée sans le compte (Arro) vaut un article ; une annulée, aucun.
+  // Une commande importée sans le compte (Arro) vaut un article.
   { key:'ventes',   label:'Ventes', unit:'', orders:true, color:'oklch(0.66 0.13 60)',
-    of:(o) => o.statut === 'Annulée' ? 0 : (o.articles ?? 1) },
+    of:(o) => o.articles ?? 1 },
 ];
 
 /* @atelier technique — Le CA, le bénéfice et les ventes vus comme des trackers, fabriqués à la volée. */
