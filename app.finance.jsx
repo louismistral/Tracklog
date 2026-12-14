@@ -85,18 +85,23 @@ const finMonthLong = (m) => new Intl.DateTimeFormat('fr-FR', { month:'long', yea
    réglages dans `prefs.financeCharts`, jamais dans la table `trackers` — on ne
    les remplit pas, ils se lisent dans les lignes d'argent. CA = ventes HT,
    bénéfice = le Résultat de la page (Total de toutes les lignes) : leurs
-   cumuls sur la période valent les chiffres clés juste en dessous. */
+   cumuls sur la période valent les chiffres clés juste en dessous.
+   Ventes = articles vendus, lus dans les commandes (`orders`) : une commande
+   de deux posters compte deux ventes, comme le compteur d'Etsy. */
 const FIN_CHARTS = [
   { key:'ca',       label:'Chiffre d’affaires', color:'oklch(0.62 0.11 250)', of:(l) => l.ligne === 'Ventes' ? l.ht : 0 },
   { key:'benefice', label:'Bénéfice',           color:'oklch(0.62 0.14 150)', of:(l) => l.ht + l.tva },
+  // Une commande importée sans le compte (Arro) vaut un article ; une annulée, aucun.
+  { key:'ventes',   label:'Ventes', unit:'', orders:true, color:'oklch(0.66 0.13 60)',
+    of:(o) => o.statut === 'Annulée' ? 0 : (o.articles ?? 1) },
 ];
 
-/* @atelier technique — Le CA et le bénéfice vus comme des trackers, fabriqués à la volée. */
+/* @atelier technique — Le CA, le bénéfice et les ventes vus comme des trackers, fabriqués à la volée. */
 function useFinanceCharts(){
   const accountPrefs = useContext(AccountPrefsContext) || LOCAL_ONLY_PREFS;
   const saved = accountPrefs.prefs.financeCharts || {};
   const trackerFor = useCallback((spec) => ({
-    id: 'fin:' + spec.key, name: spec.label, color: spec.color, type: 'number', unit: '€',
+    id: 'fin:' + spec.key, name: spec.label, color: spec.color, type: 'number', unit: spec.unit ?? '€',
     daily: true, aggregate: 'avg', multiple: false, choices: null, members: null,
     windowEnabled: false, jokerEnabled: false, goodDirection: 'up', targetValue: null,
     // Cumulé par défaut : la courbe finit sur le total de la période.
@@ -130,24 +135,27 @@ const finAllLines = (lines, extra) => [
                        ligne:x.libelle, commande:null, ht:-Math.abs(Number(x.ht)), tva:-Math.abs(Number(x.tva)) })),
 ];
 
-/* Les deux graphes de Finance dans l'onglet Vues, parmi les cartes des
+/* Les graphes de Finance dans l'onglet Vues, parmi les cartes des
    trackers, sur la période de Vues : les boutiques et familles allumées dans Finance.
    Lecture seule — la synchro avec Etsy reste l'affaire de l'onglet Finance. */
-/* @atelier organisme — Le CA et le bénéfice parmi les cartes de l’onglet Vues. */
+/* @atelier organisme — Le CA, le bénéfice et les ventes parmi les cartes de l’onglet Vues. */
 function FinanceVueCards({ rangeDays, endTs, all, perRow }){
   const [editKey, setEditKey] = useState(null);
   const { trackerFor, saveChart } = useFinanceCharts();
   const { keep } = useFinanceOff();
   const [raw, setRaw] = useState([]);
+  const [rawOrders, setRawOrders] = useState([]);
   useEffect(() => {
     const read = async (q) => { const { data:d, error } = await q; return error ? [] : (d || []); };
     Promise.all([
       read(selectAll(() => supabase.from('finance_lines').select('business,day,section,ligne,commande,ht,tva').order('business').order('key'))),
       read(supabase.from('finance_extra').select('*')),
-    ]).then(([l, x]) => setRaw(finAllLines(l, x)));
+      read(selectAll(() => supabase.from('finance_orders').select('business,commande,day,statut,articles').order('business').order('commande'))),
+    ]).then(([l, x, o]) => { setRaw(finAllLines(l, x)); setRawOrders(o); });
   }, []);
   // Les mêmes boutiques et familles que celles allumées dans l'onglet Finance.
   const lines = raw.filter(keep);
+  const orders = rawOrders.filter(keep);
   if (!lines.length) return null;
   const endKey = dayKey(endTs);
   // « Tout » remonte à la première ligne d'argent, comme une carte de tracker à sa première entrée.
@@ -159,7 +167,7 @@ function FinanceVueCards({ rangeDays, endTs, all, perRow }){
     <>
       {FIN_CHARTS.map(sp => (
         <ChartCard key={sp.key} perRow={perRow} tracker={trackerFor(sp)}
-          entries={finEntries(lines, sp, startKey, endKey)} rangeDays={days} endTs={endTs}
+          entries={finEntries(sp.orders ? orders : lines, sp, startKey, endKey)} rangeDays={days} endTs={endTs}
           onEdit={()=>setEditKey(sp.key)} />
       ))}
       {editKey && (
@@ -354,10 +362,10 @@ function FinanceView(){
         )}
       </div>
 
-      <div className="chart-grid-layout" data-per="2">
+      <div className="chart-grid-layout" data-per="3">
         {FIN_CHARTS.map(sp => (
-          <ChartCard key={sp.key} perRow={2} tracker={trackerFor(sp)}
-            entries={finEntries(lines, sp, startKey, endKey)}
+          <ChartCard key={sp.key} perRow={3} tracker={trackerFor(sp)}
+            entries={finEntries(sp.orders ? orders : lines, sp, startKey, endKey)}
             rangeDays={rangeDays} endTs={dayKeyToTs(endKey) + 86400000 - 1}
             onEdit={()=>setEditKey(sp.key)} />
         ))}

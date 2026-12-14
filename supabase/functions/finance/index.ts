@@ -374,7 +374,9 @@ const syncBusiness = async (userId: string, business: string) => {
       prodLines.push({ key: `s${k}`, day, section: 'Production', ligne: 'Timbre', commande: k, ht: -r2(postage), tva: 0, ts });
     }
     return { commande: k, day, ts, produit: String(t.title || '').split('|')[0].trim() + ((rc.transactions || []).length > 1 ? ` +${rc.transactions.length - 1}` : ''),
-             variante, statut: canceled ? 'Annulée' : '', edited: overrides.has(k) };
+             variante, statut: canceled ? 'Annulée' : '', edited: overrides.has(k),
+             // Les articles vendus, quantités comprises : ce qu'Etsy compte comme des ventes.
+             articles: canceled ? 0 : (rc.transactions || []).reduce((s: number, tr: any) => s + (tr.quantity || 1), 0) };
   });
   lines.push(...prodLines);
   for (const o of orders){
