@@ -4,8 +4,8 @@ Application web (PWA) de suivi personnel : trackers configurables + suivi
 nutritionnel, données synchronisées sur Supabase. Un seul utilisateur par
 compte, pensé pour PC et téléphone (installable en PWA).
 
-Ce fichier est **l'index** : le vocabulaire, les fichiers, l'architecture, les
-rôles de session. Le détail vit dans `.claude/notes/` et se lit à la demande —
+Ce fichier est **l'index** : le vocabulaire, les fichiers, l'architecture. Le
+détail vit dans `.claude/notes/` et se lit à la demande —
 un fait n'est écrit qu'à un seul endroit, l'index dit lequel.
 
 @.claude/preferences.md
@@ -14,38 +14,16 @@ un fait n'est écrit qu'à un seul endroit, l'index dit lequel.
 
 | Fichier | À ouvrir quand |
 |---|---|
-| `.claude/notes/pieges.md` | **Avant d'écrire du code**, quel que soit le rôle. Les invariants qu'un code neuf peut encore casser. |
+| `.claude/notes/pieges.md` | **Avant d'écrire du code.** Les invariants qu'un code neuf peut encore casser. |
 | `.claude/notes/ui.md` | Avant de dessiner un contrôle, une carte, une rangée de réglage. Les briques partagées, leur forme et la raison de cette forme. |
 | `.claude/notes/ecrans.md` | Avant de toucher à la navigation, d'ajouter un écran, de déplacer un contrôle d'une page à l'autre. |
 | `.claude/notes/fonctionnalites.md` | Avant de proposer une fonctionnalité (elle existe peut-être déjà sous un autre nom) ou d'en modifier une (pour retrouver la raison de sa forme). |
 
-## Rôles de session
+## Mise à jour de l'index
 
-Le travail se fait dans plusieurs sessions Claude Code en parallèle, chacune
-avec un rôle annoncé par Louis au démarrage (« tu es le Reviewer », ou la
-commande `/reviewer`). **Tant qu'aucun rôle n'est annoncé, aucun n'est pris** —
-ne pas en deviner un d'après la question posée.
-
-| Rôle | Ce qu'il fait | Écrit du code ? | Fiche |
-|---|---|---|---|
-| **Assistant** | Décisions, questions, explications, specs. Recommande au lieu de cataloguer. | non | `/assistant` |
-| **Builder Main** | Développe et pousse sur `Tracklog_V1`, la branche publiée. Une seule session à la fois. | oui | `/builder-main` |
-| **Builder 01, 02…** | Le même métier sur un sujet isolé, branche `claude/<sujet>`. Ne touche jamais `Tracklog_V1`. | oui | `/builder-branche` |
-| **Reviewer & security** | Cherche les bugs et les failles, rapporte par constat (où · scénario qui casse · correctif). | non, sauf demande explicite | `/reviewer` |
-| **Atelier** | Cartographie l'UI/UX, maquette les variantes hors dépôt, découpe les couches. | non dans l'app | `/atelier` |
-
-Fiches complètes dans `.claude/skills/<rôle>/SKILL.md`, récapitulées dans
-`.claude/roles.md`.
-
-- **Un rôle dit ce qu'une session a le droit de faire**, pas seulement ce
-  qu'elle fait bien : la séparation ne sert à rien si une session qui devait
-  lire écrit quand même.
-- **Une seule session écrit sur une branche donnée.**
-- **Un rôle ne se déborde pas en silence** : si le travail demandé appartient à
-  un autre, le dire et proposer la session qui convient.
-- Seuls les Builders modifient `CLAUDE.md` et `.claude/notes/`, dans le commit
-  qui introduit ce qu'ils y écrivent. Les autres rôles le **proposent**.
-- **Un fait s'écrit à un seul endroit.** L'index dit où ; il ne le répète pas.
+`CLAUDE.md` et `.claude/notes/` se mettent à jour dans le commit qui introduit
+ce qu'ils décrivent. **Un fait s'écrit à un seul endroit** : l'index dit où, il
+ne le répète pas.
 
 ## Fichiers
 
@@ -68,7 +46,7 @@ Fiches complètes dans `.claude/skills/<rôle>/SKILL.md`, récapitulées dans
 | `supabase/functions/analyse-repas/` | Appelle Claude pour décomposer un repas décrit en texte ou en photo. Existe pour que la clé API reste côté serveur. `verify_jwt` actif. Secret : `ANTHROPIC_API_KEY`. |
 | `supabase/functions/tracklog-mcp/` | **Le carnet, ouvert à Claude.** Serveur MCP branché en connecteur personnalisé : « rentre ça dans Tracklog » écrit la ligne dans le journal. Deux outils — `tracklog_ajout_rapide` (écrire), `tracklog_journee` (lire). `--no-verify-jwt`. Secrets : `TRACKLOG_MCP_TOKEN`, `TRACKLOG_MCP_USER_ID`. |
 | `tools/tracklog-mcp/` | Son banc d'essai (doublures de Deno et PostgREST). Le seul test automatisé du projet, parce que c'est le seul code qu'on ne peut pas essayer dans un navigateur. |
-| `.claude/` | Hors produit : les rôles (`skills/<rôle>/SKILL.md`), les préférences de Louis, les notes détaillées. |
+| `.claude/` | Hors produit : les préférences de Louis, les notes détaillées. |
 
 Pas de bundler, pas de `package.json`. Les CDN (unpkg React/Babel, jsdelivr)
 sont épinglés par version + intégrité SRI dans `Tracklog.html`.

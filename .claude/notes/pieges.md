@@ -5,7 +5,7 @@ ce qu'un **code neuf peut encore casser**. Un piège qui décrit une panne
 réparée, dans un endroit qu'on ne réécrira plus, n'apprend rien à personne : il
 est sorti, et `git log` le garde si besoin.
 
-**À lire avant de toucher au code**, par tout rôle qui écrit. Chaque entrée dit
+**À lire avant de toucher au code.** Chaque entrée dit
 la règle d'abord et la raison ensuite : c'est la règle qu'on doit retenir, la
 raison sert à savoir quand elle ne s'applique pas.
 
