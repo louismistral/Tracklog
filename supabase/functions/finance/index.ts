@@ -339,12 +339,17 @@ const syncBusiness = async (userId: string, business: string) => {
       // Colis groupé passé à la main pour plusieurs ventes : référence « 4263692749+4263666209 ».
       const refs = (MANUAL[o.orderReferenceId] || o.orderReferenceId).split('+');
       let ht: number, tva: number;
-      if (old && refs.length === 1 && (done.has(o.fulfillmentStatus) || Date.now() - at > FROZEN_MS)){
+      // Un remboursement Gelato (retard, défaut) peut tomber après l'expédition : une commande remboursée n'est jamais figée.
+      if (old && refs.length === 1 && !/refund/.test(o.financialStatus || '') && (done.has(o.fulfillmentStatus) || Date.now() - at > FROZEN_MS)){
         ht = Number(old.ht); tva = Number(old.tva);
       } else {
         const d = await gelato(`/orders/${o.id}`);
-        const h = (d.items || []).reduce((s: number, i: any) => s + Number(i.price || 0), 0) + Number(d.shipment?.price || 0);
-        ht = -r2(h); tva = -r2(Number(o.totalInclVat || 0) - h);
+        // Les remboursements (reçus `refund`, montants négatifs, versés sur le wallet) baissent le coût de la commande.
+        const refunds = (d.receipts || []).filter((r: any) => r.transactionType === 'refund');
+        const h = (d.items || []).reduce((s: number, i: any) => s + Number(i.price || 0), 0) + Number(d.shipment?.price || 0)
+          + refunds.reduce((s: number, r: any) => s + Number(r.total || 0), 0);
+        const ttc = Number(o.totalInclVat || 0) + refunds.reduce((s: number, r: any) => s + Number(r.totalInclVat || 0), 0);
+        ht = -r2(h); tva = -r2(ttc - h);
       }
       const n = refs.every(r => /^\d+$/.test(r)) ? refs.length : 1;
       // Parts égales au centime, le reste sur la première : la somme des parts = la commande Gelato.
