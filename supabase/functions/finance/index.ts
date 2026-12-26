@@ -442,8 +442,9 @@ const sameToken = (a: string, b: string) => {
 // Les mêmes chiffres que la page Finance : CA = `ht` des ventes, bénéfice = `ht + tva` de tout, frais externes déduits.
 const globeTotals = async (userId: string) => {
   const mine = `user_id=eq.${userId}`;
-  const [conns, syncs, lines, extra, orders] = await Promise.all([
+  const [conns, kept, syncs, lines, extra, orders] = await Promise.all([
     db(`service_connections?${mine}&service=like.etsy:*&select=service`),
+    dbAll(`finance_receipts?${mine}&select=business,at&order=at,commande`),
     db(`finance_sync?${mine}&select=business,synced_at`),
     dbAll(`finance_lines?${mine}&select=business,day,ligne,ht,tva&order=business,key`),
     dbAll(`finance_extra?${mine}&select=business,day,ht,tva&order=id`),
@@ -458,16 +459,26 @@ const globeTotals = async (userId: string) => {
   for (const l of lines){ const d = at(l); d.profit += Number(l.ht) + Number(l.tva); if (l.ligne === 'Ventes') d.revenue += Number(l.ht); }
   for (const x of extra) at(x).profit -= Math.abs(Number(x.ht)) + Math.abs(Number(x.tva));
   for (const o of orders) at(o).sales += o.articles ?? 1;
-  const linked = Object.entries(BUSINESSES).filter(([id]) => conns.some((c: any) => c.service === `etsy:${id}`));
+  // Une boutique arrêtée n'est plus reliée : ses commandes sont archivées, ses chiffres toujours à jour, et le globe
+  // la montre à partir de sa première commande archivée.
+  const isLive = (id: string) => conns.some((c: any) => c.service === `etsy:${id}`);
+  const opening = (id: string) => { const first = kept.find((k: any) => k.business === id); return first && dayOf(Number(first.at)); };
+  const linked = Object.entries(BUSINESSES).filter(([id]) => isLive(id) || opening(id));
   return {
-    shops: linked.map(([id, b]) => ({ id, label: b.label, syncedAt: syncs.find((s: any) => s.business === id)?.synced_at ?? null })),
+    shops: linked.map(([id, b]) => ({ id, label: b.label,
+      syncedAt: isLive(id) ? syncs.find((s: any) => s.business === id)?.synced_at ?? null : Date.now() })),
     days: [...days].map(([k, d]) => [...k.split('|'), d.sales, r2(d.revenue), r2(d.profit)])
-      .filter(([id]) => linked.some(([known]) => known === id)),
+      .filter(([id, day]) => linked.some(([known]) => known === id) && (isLive(id as string) || day >= opening(id as string)!)),
   };
 };
 const globeOrders = async (userId: string, business: string, since: number) => {
   const conn = await connOf(userId, business);
-  if (!conn) throw new Error(`${BUSINESSES[business].label} : boutique Etsy non connectée.`);
+  if (!conn){
+    const kept = await dbAll(`finance_receipts?user_id=eq.${userId}&business=eq.${business}&select=commande,at,country,zip,city,value&order=commande`);
+    if (!kept.length) throw new Error(`${BUSINESSES[business].label} : boutique Etsy non connectée.`);
+    return { calls: 0, orders: kept.map((k: any) => ({ id: k.commande, at: Number(k.at), country: k.country, zip: k.zip, city: k.city, value: Number(k.value) }))
+      .filter((o: any) => o.at >= since) };
+  }
   const app = appOf(conn.service), token = await freshToken(conn);
   const receipts = await etsyAll(app, token, `/shops/${conn.external_id}/receipts${since > 0 ? `?min_created=${since}` : ''}`);
   return {

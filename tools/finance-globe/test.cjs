@@ -26,9 +26,13 @@ const tables = {
   finance_sync: [{ business: 'redline', synced_at: 123 }],
   finance_lines: [{ business: 'redline', day: '2026-12-01', ligne: 'Ventes', ht: '20.00', tva: '4.00' },
                   { business: 'redline', day: '2026-12-01', ligne: 'Frais de transaction', ht: '-1.30', tva: '-0.20' },
-                  { business: 'arro', day: '2026-12-01', ligne: 'Ventes', ht: '9.00', tva: '0' }],
+                  { business: 'arro', day: '2026-11-30', ligne: 'Frais Webflow', ht: '-5.00', tva: '0' },
+                  { business: 'arro', day: '2026-12-01', ligne: 'Ventes', ht: '9.00', tva: '0' },
+                  { business: 'dropshipping', day: '2026-12-01', ligne: 'Ventes', ht: '9.00', tva: '0' }],
   finance_extra: [{ business: 'redline', day: '2026-12-02', ht: '10', tva: '2' }],
   finance_orders: [{ business: 'redline', day: '2026-12-01', articles: 2 }],
+  // Une boutique arrêtée : plus de connexion, ses commandes sont archivées. 1796122800 = le 1er décembre 2026 à midi.
+  finance_receipts: [{ business: 'arro', commande: '9', at: 1796122800, country: 'FR', zip: '59000', city: 'Lille', value: '9.00' }],
 };
 let etsy = [], writes = [], posted = {};
 
@@ -67,7 +71,8 @@ globalThis.fetch = async (url, init = {}) => {
   }
   assert.equal(u.searchParams.get('user_id'), `eq.${USER}`, `${table} lue sans filtre de compte`);
   const service = (u.searchParams.get('service') || '').replace(/^eq\./, '');
-  return ok((tables[table] ?? []).filter(r => !service || service.startsWith('like.') || r.service === service));
+  const business = table === 'finance_receipts' && (u.searchParams.get('business') || '').replace(/^eq\./, '');
+  return ok((tables[table] ?? []).filter(r => !business || r.business === business).filter(r => !service || service.startsWith('like.') || r.service === service));
 };
 require(path.resolve(process.argv[2]));
 
@@ -83,8 +88,15 @@ const ask = async (body, token = TOKEN) => {
 
   const totals = JSON.parse((await ask({})).text);
   assert.equal(etsy.length, 0, 'les totaux ne coûtent aucun appel Etsy');
-  assert.deepEqual(totals.shops, [{ id: 'redline', label: 'Redline Editions', syncedAt: 123 }]);
-  assert.deepEqual(totals.days, [['redline', '2026-12-01', 2, 20, 22.5], ['redline', '2026-12-02', 0, 0, -12]]);
+  const [archived, ...live] = totals.shops.toSorted((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(live, [{ id: 'redline', label: 'Redline Editions', syncedAt: 123 }]);
+  assert.ok(archived.id === 'arro' && Date.now() - archived.syncedAt < 2000, 'une boutique archivée est toujours à jour');
+  assert.deepEqual(totals.days, [['redline', '2026-12-01', 2, 20, 22.5], ['arro', '2026-12-01', 0, 9, 9], ['redline', '2026-12-02', 0, 0, -12]],
+    'une boutique archivée commence à sa première commande');
+  const kept = await ask({ business: 'arro' });
+  assert.deepEqual(JSON.parse(kept.text), { calls: 0, orders: [{ id: '9', at: 1796122800, country: 'FR', zip: '59000', city: 'Lille', value: 9 }] });
+  assert.equal(etsy.length, 0, 'une archive ne coûte aucun appel Etsy');
+  assert.deepEqual(JSON.parse((await ask({ business: 'arro', since: 1796122801 })).text).orders, []);
 
   const all = await ask({ business: 'redline' });
   assert.doesNotMatch(all.text, /secret|cachée/i, 'ni nom, ni rue, ni e-mail, ni message');
