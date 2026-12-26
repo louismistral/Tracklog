@@ -29,6 +29,14 @@
      GET  /status     → { businesses: { id: {connected, label, syncedAt, error} } }
      POST /disconnect {business}
      POST /sync       {business?} → relit et réécrit ; sans business, tous
+     POST /globe      le globe des commandes d'Atlas, ouvert par un jeton et non
+                      par une session (secret ATLAS_GLOBE_TOKEN ; le compte est
+                      celui de TRACKLOG_MCP_USER_ID). Lecture seule :
+                      {} → boutiques et totaux par jour, sans appeler Etsy
+                      {business, since} → commandes créées depuis `since` (s) :
+                      date, montant et lieu, jamais de nom, de rue ni d'e-mail
+                      {business, sync:true} → la même synchro que /sync
+                      Les deux derniers rendent `calls`, les appels Etsy faits.
    ============================================================ */
 
 const ETSY_CLIENT_ID = Deno.env.get('ETSY_CLIENT_ID') ?? '';
@@ -37,6 +45,8 @@ const GELATO_API_KEY = Deno.env.get('GELATO_API_KEY') ?? '';
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+const ATLAS_GLOBE_TOKEN = Deno.env.get('ATLAS_GLOBE_TOKEN') ?? '';
+const ATLAS_USER_ID = Deno.env.get('TRACKLOG_MCP_USER_ID') ?? '';
 
 const REDIRECT_URI = `${SUPABASE_URL}/functions/v1/finance/callback`;
 const ETSY_SCOPES = 'transactions_r shops_r billing_r';
@@ -47,12 +57,12 @@ const GELATO_ORDER = 'https://order.gelatoapis.com/v4';
    compte qui l'a créée peut l'autoriser (« Only the app owner may authorize »).
    ETSY_CLIENT_ID_<BUSINESS> / ETSY_SECRET_<BUSINESS> (ex. _FILEDRAWER) si posés,
    sinon l'app par défaut (Redline). */
-type App = { id: string; key: string };
+type App = { id: string; key: string; calls: number };   // `calls` : les appels Etsy faits avec cet objet
 const appOf = (service: string): App => {
   const sfx = `_${service.replace(/^etsy:/, '').toUpperCase()}`;
   const id = Deno.env.get(`ETSY_CLIENT_ID${sfx}`) || ETSY_CLIENT_ID;
   const secret = Deno.env.get(`ETSY_CLIENT_ID${sfx}`) ? (Deno.env.get(`ETSY_SECRET${sfx}`) ?? '') : ETSY_SECRET;
-  return { id, key: secret ? `${id}:${secret}` : id };
+  return { id, key: secret ? `${id}:${secret}` : id, calls: 0 };
 };
 
 /* Les business connus. `gelato` : ses commandes Gelato sont le coût de
@@ -151,6 +161,7 @@ const freshToken = async (c: Conn) => {
 };
 
 const etsyGet = async (app: App, token: string, path: string) => {
+  app.calls++;
   const r = await fetch(`${ETSY_API}${path}`, { headers: { Authorization: `Bearer ${token}`, 'x-api-key': app.key } });
   const text = await r.text();
   if (!r.ok) throw new Error(`etsy ${path.split('?')[0]}: ${r.status} ${text.slice(0, 200)}`);
@@ -410,7 +421,56 @@ const syncBusiness = async (userId: string, business: string) => {
   const note = unknown.length ? `Types Etsy ignorés : ${unknown.join(', ')}` : (conf.gelato && !GELATO_API_KEY ? 'Gelato non lu (secret GELATO_API_KEY absent).' : null);
   await db('finance_sync', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
     body: JSON.stringify({ user_id: userId, business, synced_at: Date.now(), error: note }) });
-  return { business, lines: rows.length, orders: orders.length, note };
+  return { business, lines: rows.length, orders: orders.length, note, calls: app.calls };
+};
+
+/* ---- Le globe des commandes d'Atlas ---- */
+// Comparaison à temps constant, comme dans tracklog-mcp.
+const sameToken = (a: string, b: string) => {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+};
+// Les mêmes chiffres que la page Finance : CA = `ht` des ventes, bénéfice = `ht + tva` de tout, frais externes déduits.
+const globeTotals = async (userId: string) => {
+  const mine = `user_id=eq.${userId}`;
+  const [conns, syncs, lines, extra, orders] = await Promise.all([
+    db(`service_connections?${mine}&service=like.etsy:*&select=service`),
+    db(`finance_sync?${mine}&select=business,synced_at`),
+    dbAll(`finance_lines?${mine}&select=business,day,ligne,ht,tva&order=business,key`),
+    dbAll(`finance_extra?${mine}&select=business,day,ht,tva&order=id`),
+    dbAll(`finance_orders?${mine}&select=business,day,articles&order=business,commande`),
+  ]);
+  const days = new Map<string, { sales: number; revenue: number; profit: number }>();
+  const at = (r: any) => {
+    const k = `${r.business}|${String(r.day).slice(0, 10)}`;
+    if (!days.has(k)) days.set(k, { sales: 0, revenue: 0, profit: 0 });
+    return days.get(k)!;
+  };
+  for (const l of lines){ const d = at(l); d.profit += Number(l.ht) + Number(l.tva); if (l.ligne === 'Ventes') d.revenue += Number(l.ht); }
+  for (const x of extra) at(x).profit -= Math.abs(Number(x.ht)) + Math.abs(Number(x.tva));
+  for (const o of orders) at(o).sales += o.articles ?? 1;
+  const linked = Object.entries(BUSINESSES).filter(([id]) => conns.some((c: any) => c.service === `etsy:${id}`));
+  return {
+    shops: linked.map(([id, b]) => ({ id, label: b.label, syncedAt: syncs.find((s: any) => s.business === id)?.synced_at ?? null })),
+    days: [...days].map(([k, d]) => [...k.split('|'), d.sales, r2(d.revenue), r2(d.profit)])
+      .filter(([id]) => linked.some(([known]) => known === id)),
+  };
+};
+const globeOrders = async (userId: string, business: string, since: number) => {
+  const conn = await connOf(userId, business);
+  if (!conn) throw new Error(`${BUSINESSES[business].label} : boutique Etsy non connectée.`);
+  const app = appOf(conn.service), token = await freshToken(conn);
+  const receipts = await etsyAll(app, token, `/shops/${conn.external_id}/receipts${since > 0 ? `?min_created=${since}` : ''}`);
+  return {
+    calls: app.calls,
+    orders: receipts.filter((rc: any) => rc.status !== 'Canceled').map((rc: any) => ({
+      id: String(rc.receipt_id), at: Number(rc.created_timestamp ?? rc.create_timestamp),
+      country: rc.country_iso ?? null, zip: rc.zip ?? null, city: rc.city ?? null,
+      value: r2(money(rc.grandtotal) - money(rc.total_tax_cost) - money(rc.total_vat_cost)),
+    })),
+  };
 };
 
 const page = (title: string, body: string) => new Response(
@@ -446,6 +506,17 @@ Deno.serve(async (req) => {
           access_token: t.access_token, refresh_token: t.refresh_token || null,
           expires_at: Date.now() + (Number(t.expires_in) || 3600) * 1000, connected_at: Date.now() }) });
       return page('Boutique connectée', `${shop.shop_name || ''} — fermez cet onglet et revenez dans Tracklog.`);
+    }
+
+    if (route === '/globe'){
+      const auth = req.headers.get('Authorization') || '';
+      if (!ATLAS_GLOBE_TOKEN || !ATLAS_USER_ID || !sameToken(auth, `Bearer ${ATLAS_GLOBE_TOKEN}`)) return json({ error: 'Non autorisé.' }, 401);
+      const ask = await req.json().catch(() => ({})), business = String(ask?.business || '');
+      if (!business) return json(await globeTotals(ATLAS_USER_ID));
+      if (!Object.hasOwn(BUSINESSES, business)) return json({ error: 'Business inconnu.' }, 400);
+      if (ask.sync === true) return json({ calls: (await syncBusiness(ATLAS_USER_ID, business)).calls });
+      const since = Math.trunc(Number(ask.since));
+      return json(await globeOrders(ATLAS_USER_ID, business, since > 0 ? since : 0));
     }
 
     const userId = await whoami(req);
