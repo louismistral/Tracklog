@@ -186,8 +186,8 @@ const LABEL: Record<string, [string, string]> = {   // type → [section, ligne]
   PAYMENT_GROSS: ['Etsy', 'Ventes'], REFUND_GROSS: ['Etsy', 'Ventes'],   // une annulation s'annule dans les ventes
   PAYMENT_PROCESSING_FEE: ['Etsy', 'Frais de paiement'], REFUND_PROCESSING_FEE: ['Etsy', 'Frais de paiement'],
   transaction: ['Etsy', 'Frais de transaction'], transaction_quantity: ['Etsy', 'Frais de transaction'],
-  transaction_refund: ['Etsy', 'Frais de transaction'],
-  listing: ['Etsy', 'Mise en ligne'],
+  transaction_refund: ['Etsy', 'Frais de transaction'], shipping_transaction: ['Etsy', 'Frais de transaction'],   // la commission sur le port payé
+  listing: ['Etsy', 'Mise en ligne'], listing_refund: ['Etsy', 'Mise en ligne'], auto_renew_expired: ['Etsy', 'Mise en ligne'],
   renew_sold_auto: ['Etsy', 'Renouvellement après vente'], renew_sold_auto_refund: ['Etsy', 'Renouvellement après vente'],
   renew_sold: ['Etsy', 'Renouvellement après vente'], renew_expired: ['Etsy', 'Mise en ligne'], renew: ['Etsy', 'Mise en ligne'],
   prolist: ['Etsy', 'Pub Etsy Ads'], offsite_ads_fee: ['Etsy', 'Pub hors Etsy'], offsite_ads_fee_refund: ['Etsy', 'Pub hors Etsy'],
@@ -199,11 +199,14 @@ const LABEL: Record<string, [string, string]> = {   // type → [section, ligne]
 // Des mouvements d'argent, pas des gains ni des coûts.
 const MOVES = new Set(['DISBURSE2', 'DISBURSE', 'billing_payment', 'seller_onboarding_fee_payment', 'DEPOSIT_FEE']);
 const VAT_SERVICES = new Set(['vat_seller_services', 'vat_seller_services_refund']);
-const TAXES = new Set(['sales_tax', 'sales_tax_refund', 'vat_on_processing_fees']);
+/* Ce que l'acheteur paie en plus et qu'Etsy reverse : dans l'encaissé, jamais dans le CA. `vat_tax_ep` : la TVA
+   des fichiers digitaux. `buyer_fee` : une taxe fixe de l'acheteur (la commission d'Etsy ne porte pas dessus). */
+const BUYER_TAXES: Record<string, string[]> = { PAYMENT_GROSS: ['sales_tax', 'vat_tax_ep', 'buyer_fee'], REFUND_GROSS: ['sales_tax_refund'] };
+const TAXES = new Set([...Object.values(BUYER_TAXES).flat(), 'vat_on_processing_fees']);
 // Les frais qui n'ont pas de TVA de service Etsy attachée.
-const NO_SERVICE_VAT = new Set(['PAYMENT_GROSS', 'REFUND_GROSS', 'PAYMENT_PROCESSING_FEE', 'REFUND_PROCESSING_FEE', 'SELLER_DRIVEN_TRAFFIC_CREDIT']);
+const NO_SERVICE_VAT = new Set(['PAYMENT_GROSS', 'REFUND_GROSS', 'PAYMENT_PROCESSING_FEE', 'SELLER_DRIVEN_TRAFFIC_CREDIT']);
 // Ce qui se rattache à une commande (sinon : hors commandes).
-const ORDER_TYPES = /^(PAYMENT_|REFUND_|transaction|regulatory|offsite_ads)/;
+const ORDER_TYPES = /^(PAYMENT_|REFUND_|transaction|shipping_transaction|regulatory|offsite_ads)/;
 
 type Line = { key: string; day: string; section: string; ligne: string; commande: string | null; ht: number; tva: number; ts?: number; _t?: string; _ref?: string };
 
@@ -224,6 +227,7 @@ const ledgerLines = async (app: App, token: string, shopId: string, since: numbe
 
   const lines: Line[] = [];
   const open: Line[] = [];                                  // frais sans leur TVA de service encore
+  let early = 0;                                            // TVA arrivée avant son frais : elle va au suivant, jamais perdue
   const taxes = new Map<string, Record<string, number>>();  // référence → taxes à rattacher
   const unknown = new Set<string>();
   for (const e of entries){
@@ -236,6 +240,7 @@ const ledgerLines = async (app: App, token: string, shopId: string, since: numbe
       const cand = open.filter(l => Math.round(Math.abs(l.ht) * 20) === Math.round(Math.abs(amt) * 100));
       const l = (cand.length ? cand : open).at(-1);
       if (l){ l.tva = r2(l.tva + amt); open.splice(open.indexOf(l), 1); }
+      else early = r2(early + amt);
       continue;
     }
     const lab = LABEL[k];
@@ -243,7 +248,9 @@ const ledgerLines = async (app: App, token: string, shopId: string, since: numbe
     const l: Line = { key: `e${e.entry_id}`, day: dayOf(Number(e.create_date)), section: lab[0], ligne: lab[1],
                       commande: null, ht: amt, tva: 0, ts: Number(e.create_date) * 1000, _t: k, _ref: ref };
     if (k === 'REFUND_GROSS' && e.payment_adjustments?.[0]) l._ref = String(e.payment_adjustments[0].payment_id);
-    if (!NO_SERVICE_VAT.has(k)) open.push(l);
+    if (!NO_SERVICE_VAT.has(k)){
+      if (early){ l.tva = early; early = 0; } else open.push(l);
+    }
     lines.push(l);
   }
   // Remboursement de frais de paiement : sa référence est l'ajustement → le paiement d'origine.
@@ -317,8 +324,8 @@ const syncBusiness = async (userId: string, business: string) => {
     const t = l.commande ? byReceipt.get(l.commande) : null;
     if (!t) continue;
     if (l._t === 'PAYMENT_GROSS' || l._t === 'REFUND_GROSS'){
-      const k = l._t === 'PAYMENT_GROSS' ? 'sales_tax' : 'sales_tax_refund';
-      const tax = -(t[k] || 0); delete t[k];
+      let tax = 0;
+      for (const k of BUYER_TAXES[l._t]){ tax = r2(tax - (t[k] || 0)); delete t[k]; }
       if (tax){
         l.tva = r2(tax); l.ht = r2(l.ht - tax);
         // Comme sur Etsy : la taxe de l'acheteur entre avec la vente et repart aussitôt.
