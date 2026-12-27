@@ -37,6 +37,12 @@
                       date, montant et lieu, jamais de nom, de rue ni d'e-mail
                       {business, sync:true} → la même synchro que /sync
                       Les deux derniers rendent `calls`, les appels Etsy faits.
+                      {alerts:true} → { at, line } : la dernière alerte d'Etsy
+                      reçue, et la ligne Realtime où la suivante sera poussée
+     POST /etsy       ouvert par Etsy (webhook `order.paid`) : une commande vient
+                      d'être payée. L'alerte ne dit que la boutique ; on note
+                      l'heure (`finance_sync.alerted_at`), on pousse, Atlas relit. Signée
+                      avec le secret de l'app, ETSY_WEBHOOK_SECRET[_<BUSINESS>].
    ============================================================ */
 
 const ETSY_CLIENT_ID = Deno.env.get('ETSY_CLIENT_ID') ?? '';
@@ -491,6 +497,42 @@ const globeOrders = async (userId: string, business: string, since: number) => {
   };
 };
 
+/* ---- Les alertes d'Etsy ---- */
+// HMAC-SHA256 de « id.heure.corps », clé en base64 après `whsec_`. L'en-tête peut porter plusieurs signatures, avec
+// ou sans version devant (« v1,… »).
+const signedByEtsy = async (req: Request, raw: string) => {
+  const id = req.headers.get('webhook-id') || '', at = req.headers.get('webhook-timestamp') || '';
+  if (!id || !(Math.abs(Date.now() / 1000 - Number(at)) <= 300)) return false;
+  const given = (req.headers.get('webhook-signature') || '').split(/\s+/).map((s) => s.replace(/^v\d+a?,/, '')).filter(Boolean);
+  const names = ['ETSY_WEBHOOK_SECRET', ...Object.keys(BUSINESSES).map((b) => `ETSY_WEBHOOK_SECRET_${b.toUpperCase()}`)];
+  for (const secret of names.map((n) => (Deno.env.get(n) ?? '').trim()).filter(Boolean)){
+    const bytes = Uint8Array.from(atob(secret.replace(/^whsec_/, '')), (c) => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${id}.${at}.${raw}`)));
+    const want = btoa(String.fromCharCode(...mac));
+    if (given.some((s) => sameToken(s, want))) return true;
+  }
+  return false;
+};
+// Un canal public au nom impossible à deviner, tiré du jeton d'Atlas ; il ne porte aucune donnée.
+const alertTopic = async () => {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`alertes:${ATLAS_GLOBE_TOKEN}`));
+  return `alertes-${b64url(new Uint8Array(hash))}`;
+};
+const noteAlert = async (raw: string) => {
+  const { event_type, shop_id } = JSON.parse(raw);
+  if (event_type !== 'order.paid' || !/^\d+$/.test(String(shop_id))) return false;
+  const conns = await db(`service_connections?external_id=eq.${shop_id}&service=like.etsy:*&select=user_id,service`);
+  for (const c of conns) await db('finance_sync', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify({ user_id: c.user_id, business: c.service.replace(/^etsy:/, ''), alerted_at: Date.now() }) });
+  // Le PC de Louis n'est pas joignable : Atlas garde une ligne ouverte. Si l'envoi rate, l'heure notée suffit.
+  if (conns.some((c: any) => c.user_id === ATLAS_USER_ID))
+    await fetch(`${SUPABASE_URL}/realtime/v1/api/broadcast`, { method: 'POST',
+      headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ topic: await alertTopic(), event: 'paid', payload: {} }] }) }).catch(() => null);
+  return conns.length > 0;
+};
+
 const page = (title: string, body: string) => new Response(
   `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
    <style>body{font:16px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#111;color:#eee;padding:24px;text-align:center}p{max-width:32em;color:#aaa}</style>
@@ -526,10 +568,22 @@ Deno.serve(async (req) => {
       return page('Boutique connectée', `${shop.shop_name || ''} — fermez cet onglet et revenez dans Tracklog.`);
     }
 
+    if (route === '/etsy'){
+      const raw = await req.text();
+      if (!(await signedByEtsy(req, raw))) return json({ error: 'Signature refusée.' }, 401);
+      // Une boutique inconnue (l'essai du portail) est acceptée : Etsy renverrait l'alerte pendant un jour.
+      return json({ noted: await noteAlert(raw) });
+    }
+
     if (route === '/globe'){
       const auth = req.headers.get('Authorization') || '';
       if (!ATLAS_GLOBE_TOKEN || !ATLAS_USER_ID || !sameToken(auth, `Bearer ${ATLAS_GLOBE_TOKEN}`)) return json({ error: 'Non autorisé.' }, 401);
       const ask = await req.json().catch(() => ({})), business = String(ask?.business || '');
+      if (ask?.alerts === true){
+        const last = await db(`finance_sync?user_id=eq.${ATLAS_USER_ID}&alerted_at=not.is.null&select=alerted_at&order=alerted_at.desc&limit=1`);
+        return json({ at: last[0]?.alerted_at ?? null, line: { topic: await alertTopic(),
+          url: `${SUPABASE_URL.replace(/^http/, 'ws')}/realtime/v1/websocket?apikey=${SUPABASE_ANON_KEY}&vsn=1.0.0` } });
+      }
       if (!business) return json(await globeTotals(ATLAS_USER_ID));
       if (!Object.hasOwn(BUSINESSES, business)) return json({ error: 'Business inconnu.' }, 400);
       if (ask.sync === true) return json({ calls: (await syncBusiness(ATLAS_USER_ID, business)).calls });
